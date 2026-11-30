@@ -462,6 +462,17 @@ async def basic_auth_middleware(request: Request, call_next):
 
 BASE_DIR = Path(__file__).parent
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+def _anthropic_tekst(resp) -> str:
+    """Tekst uit een Anthropic-antwoord. Nieuwere modellen sturen soms eerst een ander blok
+    (bijv. 'thinking') of geen tekstblok; daarom alle tekstblokken samenvoegen i.p.v. blindgaand content[0]['text']."""
+    data = resp.json()
+    tekst = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+    if not tekst.strip():
+        reden = data.get("stop_reason") or "onbekend"
+        raise RuntimeError(f"Leeg antwoord van het model (stop_reason: {reden}, blokken: {[b.get('type') for b in data.get('content', [])]})")
+    return tekst
+
+
 def _anthropic_check(resp):
     """Zoals raise_for_status(), maar met de echte foutmelding van Anthropic erbij
     (bijv. 'credit balance is too low' of 'model niet gevonden'), want een kale 400/404 zegt niets."""
@@ -2151,7 +2162,7 @@ async def analyseer_recept(bestand: UploadFile = File(...)):
             timeout=60,
         )
         response.raise_for_status()
-        tekst = response.json()["content"][0]["text"].strip()
+        tekst = _anthropic_tekst(response).strip()
         tekst = tekst.replace("```json", "").replace("```", "").strip()
         recept_data = _verwerk_recept_data(json.loads(tekst))
         return JSONResponse(content=recept_data)
@@ -2199,7 +2210,7 @@ Richtlijnen:
             timeout=30,
         )
         _anthropic_check(response)
-        antwoord = response.json()["content"][0]["text"]
+        antwoord = _anthropic_tekst(response)
         return JSONResponse(content={"antwoord": antwoord})
     except Exception as e:
         return JSONResponse(content={"antwoord": f"Er is een fout opgetreden: {str(e)}"})
@@ -2820,7 +2831,7 @@ Regels:
             timeout=15,
         )
         _anthropic_check(resp)
-        product_id_str = resp.json()["content"][0]["text"].strip()
+        product_id_str = _anthropic_tekst(resp).strip()
         product_id = int(product_id_str)
         if product_id > 0:
             return product_id
@@ -3353,7 +3364,7 @@ Instructies:
             timeout=15,
         )
         _anthropic_check(resp)
-        tekst = resp.json()["content"][0]["text"].strip().replace("```json","").replace("```","").strip()
+        tekst = _anthropic_tekst(resp).strip().replace("```json","").replace("```","").strip()
         email_data = json.loads(tekst)
     except Exception as e:
         email_data = {"patient_naam": afzender_naam, "is_herhaalverzoek": True}
@@ -3883,7 +3894,7 @@ async def analyseer_order(request: Request):
             timeout=60,
         )
         _anthropic_check(api_resp)
-        tekst = api_resp.json()["content"][0]["text"].strip().replace("```json","").replace("```","").strip()
+        tekst = _anthropic_tekst(api_resp).strip().replace("```json","").replace("```","").strip()
         recept_data = _verwerk_recept_data(json.loads(tekst))
     except Exception as e:
         return JSONResponse(content={"fout": f"OCR mislukt: {str(e)}"})
@@ -8425,7 +8436,7 @@ Geef ALLEEN een JSON object terug, geen uitleg:
         )
         _anthropic_check(resp)
 
-        tekst = resp.json()["content"][0]["text"].strip()
+        tekst = _anthropic_tekst(resp).strip()
         tekst = tekst.replace("```json", "").replace("```", "").strip()
         import json as _json
         return JSONResponse(content=_json.loads(tekst))
@@ -8626,7 +8637,7 @@ async def lees_bijlage(request: Request):
             timeout=60,
         )
         _anthropic_check(api_resp)
-        tekst = api_resp.json()["content"][0]["text"].strip().replace("```json", "").replace("```", "").strip()
+        tekst = _anthropic_tekst(api_resp).strip().replace("```json", "").replace("```", "").strip()
         recept_data = json.loads(tekst)
         recept_data = _verwerk_recept_data(recept_data)
 
