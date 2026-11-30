@@ -462,7 +462,9 @@ async def basic_auth_middleware(request: Request, call_next):
 
 BASE_DIR = Path(__file__).parent
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-CLAUDE_MODEL = "claude-sonnet-4-5"
+# Model voor recept-OCR en analyses. Eenvoudig te wisselen via de Railway-variabele CLAUDE_MODEL
+# (bijv. als Anthropic een model uitfaseert) zonder de code aan te passen.
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -7575,9 +7577,12 @@ async def zorgmail_status():
         _zm_init_db()
         conn = _pg_conn(); cur = conn.cursor()
         try:
-            cur.execute("SELECT COUNT(*) FILTER (WHERE status='nieuw'), COUNT(*), COALESCE(MAX(id),0) FROM zorgmail_berichten")
-            n, t, m = cur.fetchone()
-            uit.update({"nieuw": n, "totaal": t, "nieuwste_id": m})
+            cur.execute("""SELECT COUNT(*) FILTER (WHERE status='nieuw'),
+                                   COUNT(*) FILTER (WHERE status IN ('nieuw','gelezen')),
+                                   COUNT(*), COALESCE(MAX(id),0) FROM zorgmail_berichten""")
+            n, o, t, m = cur.fetchone()
+            # 'open' = nog niet verwerkt/genegeerd (nieuw + al geopend maar nog niet afgehandeld): dit staat in het rode bolletje
+            uit.update({"nieuw": n, "open": o, "totaal": t, "nieuwste_id": m})
         finally:
             cur.close(); conn.close()
     except Exception as e:
@@ -8403,7 +8408,7 @@ Geef ALLEEN een JSON object terug, geen uitleg:
         resp = _req.post(
             "https://api.anthropic.com/v1/messages",
             headers={"x-api-key": anthropic_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            json={"model": "claude-sonnet-4-6", "max_tokens": 500, "messages": [{"role": "user", "content": prompt}]},
+            json={"model": CLAUDE_MODEL, "max_tokens": 500, "messages": [{"role": "user", "content": prompt}]},
             timeout=15,
         )
         resp.raise_for_status()
