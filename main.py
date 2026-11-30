@@ -466,6 +466,8 @@ def _anthropic_tekst(resp) -> str:
     """Tekst uit een Anthropic-antwoord. Nieuwere modellen sturen soms eerst een ander blok
     (bijv. 'thinking') of geen tekstblok; daarom alle tekstblokken samenvoegen i.p.v. blindgaand content[0]['text']."""
     data = resp.json()
+    if data.get("stop_reason") == "max_tokens":
+        raise RuntimeError("Antwoord van het model is afgekapt (max_tokens te laag) — probeer opnieuw of meld dit")
     tekst = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
     if not tekst.strip():
         reden = data.get("stop_reason") or "onbekend"
@@ -2151,7 +2153,7 @@ async def analyseer_recept(bestand: UploadFile = File(...)):
             },
             json={
                 "model": CLAUDE_MODEL,
-                "max_tokens": 1000,
+                "max_tokens": 4000,
                 "messages": [
                     {
                         "role": "user",
@@ -2203,7 +2205,7 @@ Richtlijnen:
             },
             json={
                 "model": CLAUDE_MODEL,
-                "max_tokens": 500,
+                "max_tokens": 2000,
                 "system": systeem,
                 "messages": berichten,
             },
@@ -2825,7 +2827,7 @@ Regels:
             },
             json={
                 "model": CLAUDE_MODEL,
-                "max_tokens": 10,
+                "max_tokens": 200,
                 "messages": [{"role": "user", "content": prompt}],
             },
             timeout=15,
@@ -3358,7 +3360,7 @@ Instructies:
             },
             json={
                 "model": CLAUDE_MODEL,
-                "max_tokens": 200,
+                "max_tokens": 1000,
                 "messages": [{"role": "user", "content": prompt}],
             },
             timeout=15,
@@ -3888,7 +3890,7 @@ async def analyseer_order(request: Request):
             },
             json={
                 "model": CLAUDE_MODEL,
-                "max_tokens": 1000,
+                "max_tokens": 4000,
                 "messages": [{"role": "user", "content": [document_blok, {"type": "text", "text": prompt}]}],
             },
             timeout=60,
@@ -8431,7 +8433,7 @@ Geef ALLEEN een JSON object terug, geen uitleg:
         resp = _req.post(
             "https://api.anthropic.com/v1/messages",
             headers={"x-api-key": anthropic_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-            json={"model": CLAUDE_MODEL, "max_tokens": 500, "messages": [{"role": "user", "content": prompt}]},
+            json={"model": CLAUDE_MODEL, "max_tokens": 2000, "messages": [{"role": "user", "content": prompt}]},
             timeout=15,
         )
         _anthropic_check(resp)
@@ -8631,7 +8633,7 @@ async def lees_bijlage(request: Request):
             },
             json={
                 "model": CLAUDE_MODEL,
-                "max_tokens": 1000,
+                "max_tokens": 4000,
                 "messages": [{"role": "user", "content": [document_blok, {"type": "text", "text": prompt}]}],
             },
             timeout=60,
