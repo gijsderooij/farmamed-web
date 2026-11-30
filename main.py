@@ -462,6 +462,18 @@ async def basic_auth_middleware(request: Request, call_next):
 
 BASE_DIR = Path(__file__).parent
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
+def _anthropic_check(resp):
+    """Zoals raise_for_status(), maar met de echte foutmelding van Anthropic erbij
+    (bijv. 'credit balance is too low' of 'model niet gevonden'), want een kale 400/404 zegt niets."""
+    if resp.status_code >= 400:
+        detail = ""
+        try:
+            detail = (resp.json().get("error") or {}).get("message", "") or resp.text[:300]
+        except Exception:
+            detail = resp.text[:300]
+        raise RuntimeError(f"Anthropic API {resp.status_code}: {detail}")
+
+
 # Model voor recept-OCR en analyses. Eenvoudig te wisselen via de Railway-variabele CLAUDE_MODEL
 # (bijv. als Anthropic een model uitfaseert) zonder de code aan te passen.
 CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
@@ -2186,7 +2198,7 @@ Richtlijnen:
             },
             timeout=30,
         )
-        response.raise_for_status()
+        _anthropic_check(response)
         antwoord = response.json()["content"][0]["text"]
         return JSONResponse(content={"antwoord": antwoord})
     except Exception as e:
@@ -2807,7 +2819,7 @@ Regels:
             },
             timeout=15,
         )
-        resp.raise_for_status()
+        _anthropic_check(resp)
         product_id_str = resp.json()["content"][0]["text"].strip()
         product_id = int(product_id_str)
         if product_id > 0:
@@ -3340,7 +3352,7 @@ Instructies:
             },
             timeout=15,
         )
-        resp.raise_for_status()
+        _anthropic_check(resp)
         tekst = resp.json()["content"][0]["text"].strip().replace("```json","").replace("```","").strip()
         email_data = json.loads(tekst)
     except Exception as e:
@@ -3870,7 +3882,7 @@ async def analyseer_order(request: Request):
             },
             timeout=60,
         )
-        api_resp.raise_for_status()
+        _anthropic_check(api_resp)
         tekst = api_resp.json()["content"][0]["text"].strip().replace("```json","").replace("```","").strip()
         recept_data = _verwerk_recept_data(json.loads(tekst))
     except Exception as e:
@@ -8411,7 +8423,7 @@ Geef ALLEEN een JSON object terug, geen uitleg:
             json={"model": CLAUDE_MODEL, "max_tokens": 500, "messages": [{"role": "user", "content": prompt}]},
             timeout=15,
         )
-        resp.raise_for_status()
+        _anthropic_check(resp)
 
         tekst = resp.json()["content"][0]["text"].strip()
         tekst = tekst.replace("```json", "").replace("```", "").strip()
@@ -8613,7 +8625,7 @@ async def lees_bijlage(request: Request):
             },
             timeout=60,
         )
-        api_resp.raise_for_status()
+        _anthropic_check(api_resp)
         tekst = api_resp.json()["content"][0]["text"].strip().replace("```json", "").replace("```", "").strip()
         recept_data = json.loads(tekst)
         recept_data = _verwerk_recept_data(recept_data)
