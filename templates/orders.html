@@ -428,6 +428,7 @@
   // --- Order selecteren: dispatcht naar één van de vier paden ---
   async function selecteerOrder(order, ev) {
     huidigeOrder = order;
+    window._huidigeOrderId = order.id;   // gedeeld.js: 'laatste order' = de vorige, niet deze
     huidigeReceptData = null;
     huidigeVergelijking = null;
     window._huidigDossierPatientId = null;

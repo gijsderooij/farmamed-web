@@ -301,5 +301,26 @@
 
   laadOrders();
 </script>
+<script>
+// Menu-bolletjes: Zorgmail (openstaande berichten), Orders (zonder verstrekking), E-mails (in de inbox)
+(function () {
+  var badges = {};
+  [['zorgmail', 'zorgmail'], ['orders', 'orders'], ['emails', 'emails']].forEach(function (p) {
+    var link = document.querySelector('a[href="/' + p[0] + '"]');
+    if (!link) return;
+    var b = document.createElement('span');
+    b.style.cssText = 'display:none;background:#e74c3c;color:#fff;font-size:10px;font-weight:600;border-radius:9px;padding:1px 6px;margin-left:6px;';
+    link.appendChild(b); badges[p[1]] = b;
+  });
+  function toon(naam, n) { var b = badges[naam]; if (!b) return; b.style.display = n ? '' : 'none'; b.textContent = n || ''; }
+  function ververs() {
+    fetch('/api/zorgmail/status').then(function (r) { return r.json(); })
+      .then(function (s) { toon('zorgmail', s.open !== undefined ? s.open : s.nieuw); }).catch(function () {});
+    fetch('/api/tellers').then(function (r) { return r.json(); })
+      .then(function (t) { toon('orders', t.orders); toon('emails', t.emails); }).catch(function () {});
+  }
+  ververs(); setInterval(ververs, 30000);
+})();
+</script>
 </body>
 </html>

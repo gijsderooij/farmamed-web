@@ -181,8 +181,9 @@
       const pp = document.getElementById('pollPill');
       if (s.laatste_poll) { pp.style.display = ''; pp.textContent = 'laatst gecontroleerd ' + fmtTijd(s.laatste_poll); }
       const nb = document.getElementById('navBadge');
-      nb.style.display = s.nieuw ? '' : 'none'; nb.textContent = s.nieuw;
-      document.title = (s.nieuw ? `(${s.nieuw}) ` : '') + 'Farmamed — Zorgmail';
+      const open = s.open !== undefined ? s.open : s.nieuw;   // nieuw + gelezen, nog niet verwerkt
+      nb.style.display = open ? '' : 'none'; nb.textContent = open;
+      document.title = (open ? `(${open}) ` : '') + 'Farmamed — Zorgmail';
       if (laatsteIdBekend !== null && s.nieuwste_id > laatsteIdBekend) {
         nieuwBericht(s.nieuwste_id - laatsteIdBekend);
         laadLijst(true);
@@ -297,7 +298,8 @@
         ${p && p.functie_tekst && p.functie_tekst !== 'Origineel' ? `<span class="tag waarsch">${esc(p.functie_tekst)}</span>` : ''}
         <span class="tag ${h.status === 'verwerkt' ? 'verwerkt' : h.status === 'genegeerd' ? 'genegeerd' : ''}">${esc(h.status)}</span></div>
       <div class="sub">Ontvangen ${esc(new Date(h.ontvangen_op).toLocaleString('nl-NL'))}${h.bron === 'upload' ? ' · handmatig geïmporteerd' : ''}${h.afzender ? ' · van ' + esc(h.afzender) : ''}${p && p.bronsysteem ? ' · systeem ' + esc(p.bronsysteem) : ''}</div>
-      <div id="meldingen"></div>`;
+      <div id="meldingen"></div>
+      ${statusKnoppen()}`;
     if (h.parse_fout) html += `<div class="melding fout">✕ ${esc(h.parse_fout)} <button class="btn klein licht" onclick="opnieuwUitlezen()">Opnieuw uitlezen</button></div>`;
     if (p && p.waarschuwingen) p.waarschuwingen.forEach(w => html += `<div class="melding waarsch">⚠ ${esc(w)}</div>`);
     if (p && p.functie === '1') html += `<div class="melding waarsch">⚠ Dit is een <b>annulering</b> van een eerder bericht${recept() && recept().referentie ? ' (referentie ' + esc(recept().referentie) + ')' : ''} — maak hier geen order van.</div>`;
@@ -322,7 +324,7 @@
   function orderTabHtml() {
     const p = huidig.parsed, rc = recept(), rg = regel();
     if (!p || !p.ondersteund || !rc || !rg) {
-      return `<div class="melding info">Van dit bericht kan geen order worden gemaakt. Bekijk de inhoud op het tabblad “Berichtinhoud”, en markeer het als genegeerd of verwerkt.</div>${statusKnoppen()}`;
+      return `<div class="melding info">Van dit bericht kan geen order worden gemaakt. Bekijk de inhoud op het tabblad “Berichtinhoud”, en markeer het als genegeerd of verwerkt (knoppen bovenaan).</div>`;
     }
     // Keuze recept / regel
     let keuze = '';
@@ -429,8 +431,7 @@
           <div class="veld breed"><label>Naam</label><input id="o-voorschrijver" value="${esc(vs.naam)}"></div>
           <div class="veld"><label>AGB-code</label><input id="o-agb_code" value="${esc(vs.agb)}"></div>
         </div>
-        <div style="font-size:11px;color:var(--muted);margin-top:6px">${esc([vs.straat, [vs.postcode, vs.plaats].filter(Boolean).join(' ')].filter(Boolean).join(', '))}${vs.telefoon ? ' · ' + esc(vs.telefoon) : ''}</div></div>
-      ${statusKnoppen()}`;
+        <div style="font-size:11px;color:var(--muted);margin-top:6px">${esc([vs.straat, [vs.postcode, vs.plaats].filter(Boolean).join(' ')].filter(Boolean).join(', '))}${vs.telefoon ? ' · ' + esc(vs.telefoon) : ''}</div></div>`;
   }
   function statusKnoppen() {
     return `<div class="actiebalk">

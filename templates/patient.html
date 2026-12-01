@@ -86,6 +86,13 @@
   .melding.fout { background: #fdecea; border: 1px solid var(--danger); color: var(--danger); }
   .melding.waarsch { background: #fef9e7; border: 1px solid var(--warn); color: #b9650f; }
   .melding .x { margin-left: auto; cursor: pointer; color: var(--muted); }
+  /* Kloon-venster */
+  #kloonModal .kl-achter { position: fixed; inset: 0; background: rgba(0,0,0,.35); z-index: 900; }
+  #kloonModal .kl-venster { position: fixed; z-index: 901; top: 5vh; left: 50%; transform: translateX(-50%); width: min(780px, 94vw); max-height: 88vh; overflow-y: auto; background: white; border-radius: 10px; padding: 14px 16px; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+  #kloonModal .kl-blok { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+  #kloonModal .kl-blok h4 { font-size: 11px; font-weight: 600; color: var(--teal-dk); margin-bottom: 6px; }
+  #kloonModal .kl-toevoegen { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); }
+  #kloonModal select, #kloonModal input { padding: 3px 6px; border: 1px solid var(--border); border-radius: 4px; font-family: inherit; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -118,6 +125,7 @@
   </div>
 </div>
 
+<script src="/gedeeld.js"></script>
 <script>
   let zoekTimeout = null;
   let huidigePatient = null;
@@ -255,30 +263,126 @@
     m.innerHTML = `<div class="melding ${type}">${html}<span class="x" onclick="this.parentNode.remove()">✕</span></div>`;
   }
 
+  // ---------- Klonen: eerst de hele order tonen, regels aanpassen, controleren, dan pas aanmaken ----------
+  let kloon = null;   // { bronId, bron, regels: [...], stap: 1|2, bezig }
+  const euro = n => '€' + (Number(n) || 0).toFixed(2).replace('.', ',');
+
   async function kloonOrder(orderId, knop) {
     if (!huidigePatient) return;
     knop.disabled = true; knop.textContent = '…';
     try {
-      const resp = await fetch(`/api/order/${orderId}/kloon`, { method: 'POST' });
+      const resp = await fetch(`/api/order/${orderId}/kloon-bron`);
+      const r = await resp.json();
+      if (!resp.ok || r.fout) throw new Error(r.fout || r.detail || resp.status);
+      kloon = { bronId: orderId, bron: r, regels: r.regels.map(g => ({ ...g })), stap: 1, bezig: false, fout: '' };
+      toonKloon();
+    } catch (e) {
+      toonMelding('fout', `✕ Klonen van #${orderId} mislukt: ${esc(e.message)}`);
+    } finally {
+      knop.disabled = false; knop.textContent = 'Klonen';
+    }
+  }
+
+  function kloonRegelHtml(g, i, bewerkbaar) {
+    const naam = esc(g.naam || ('Product #' + g.product_id));
+    const detail = [g.dosering, g.verpakking].filter(Boolean).map(esc).join(' · ');
+    const aantal = (bewerkbaar && !g.korting)
+      ? `<input type="number" min="1" value="${g.aantal}" style="width:54px;" onchange="kloonAantal(${i}, this.value)">`
+      : g.aantal;
+    return `<tr>
+      <td>${naam}${detail ? `<div style="font-size:10px;color:var(--muted)">${detail}</div>` : ''}${g.korting ? ' <span style="font-size:10px;color:var(--warn)">(korting)</span>' : ''}</td>
+      <td style="text-align:right">${aantal}</td>
+      <td style="text-align:right;${g.bedrag < 0 ? 'color:var(--danger)' : ''}">${euro(g.bedrag)}</td>
+      ${bewerkbaar ? `<td style="text-align:right"><button class="btn gevaar" style="padding:1px 7px" title="Regel weghalen" onclick="kloonVerwijder(${i})">✕</button></td>` : ''}
+    </tr>`;
+  }
+
+  function kloonTotaal(regels) { return regels.reduce((s, g) => s + (Number(g.bedrag) || 0), 0); }
+
+  function toonKloon() {
+    let m = document.getElementById('kloonModal');
+    if (!m) { m = document.createElement('div'); m.id = 'kloonModal'; document.body.appendChild(m); }
+    if (!kloon) { m.remove(); return; }
+    const b = kloon.bron, nieuw = kloon.regels;
+    const tabel = (regels, bewerkbaar) => `<table class="orders-tabel"><thead><tr><th>Medicijn / regel</th><th style="text-align:right">Aantal</th><th style="text-align:right">Bedrag</th>${bewerkbaar ? '<th></th>' : ''}</tr></thead>
+      <tbody>${regels.length ? regels.map((g, i) => kloonRegelHtml(g, i, bewerkbaar)).join('') : `<tr><td colspan="4" style="color:var(--muted)">Geen regels</td></tr>`}
+      <tr><td style="font-weight:600">Totaal (indicatief, op basis van actuele prijzen)</td><td></td><td style="text-align:right;font-weight:600">${euro(kloonTotaal(regels))}</td>${bewerkbaar ? '<td></td>' : ''}</tr></tbody></table>`;
+    const heeftMedicijn = nieuw.some(g => !g.korting);
+    let inhoud;
+    if (kloon.stap === 1) {
+      inhoud = `
+        <div class="kl-blok"><h4>Oorspronkelijke order #${b.order_id} — ${esc(b.klant)} · ${esc(b.datum)} · ${esc(b.status)}</h4>${tabel(b.regels, false)}</div>
+        <div class="kl-blok"><h4>Nieuwe order — pas aan</h4>${tabel(nieuw, true)}
+          <div class="kl-toevoegen">
+            <span style="font-size:11px;color:var(--muted)">Medicijn toevoegen:</span>
+            <select id="kl-medicijn" style="min-width:260px;">${kloonMedicijnOpties()}</select>
+            <input id="kl-hoeveelheid" placeholder="hoeveelheid, bijv. 60 gram" style="width:170px;">
+            <button class="btn licht" onclick="kloonToevoegen(this)">+ Toevoegen</button>
+          </div></div>
+        <div class="rij-acties"><button class="btn" ${heeftMedicijn ? '' : 'disabled'} onclick="kloonStap(2)">Controleren →</button>
+          <button class="btn licht" onclick="kloonSluit()">Annuleren</button><span class="status-txt" style="color:var(--danger)">${esc(kloon.fout)}</span></div>`;
+    } else {
+      inhoud = `
+        <div class="kl-blok"><h4>Zo wordt de nieuwe order aangemaakt (status: in afwachting)</h4>
+          <div style="font-size:11px;color:var(--muted);margin-bottom:4px">Klant: ${esc(b.klant)} · gekloond van #${b.order_id}</div>${tabel(nieuw, false)}</div>
+        <div class="rij-acties"><button class="btn" id="kl-maak" ${kloon.bezig ? 'disabled' : ''} onclick="kloonMaakAan()">${kloon.bezig ? 'Aanmaken…' : '✓ Order aanmaken'}</button>
+          <button class="btn licht" onclick="kloonStap(1)">← Terug naar aanpassen</button>
+          <button class="btn licht" onclick="kloonSluit()">Annuleren</button><span class="status-txt" style="color:var(--danger)">${esc(kloon.fout)}</span></div>`;
+    }
+    m.innerHTML = `<div class="kl-achter" onclick="kloonSluit()"></div>
+      <div class="kl-venster"><h3 style="font-size:13px;text-transform:none;letter-spacing:0;color:#2c3e50;margin-bottom:8px">Order #${b.order_id} klonen</h3>${inhoud}</div>`;
+  }
+
+  function kloonMedicijnOpties() {
+    if (typeof _bouwMedicijnSelectHtml === 'function') {
+      return _bouwMedicijnSelectHtml('x', '', '').replace(/^<select[^>]*>/, '').replace(/<\/select>$/, '');
+    }
+    return '<option value="">— Kies medicijn —</option>';
+  }
+  function kloonSluit() { kloon = null; toonKloon(); }
+  function kloonStap(n) { if (!kloon) return; kloon.stap = n; kloon.fout = ''; toonKloon(); }
+  function kloonAantal(i, v) {
+    const g = kloon.regels[i]; const n = Math.max(1, parseInt(v, 10) || 1);
+    g.aantal = n; g.bedrag = Math.round((g.prijs || 0) * n * 100) / 100; toonKloon();
+  }
+  function kloonVerwijder(i) { kloon.regels.splice(i, 1); kloon.fout = ''; toonKloon(); }
+  async function kloonToevoegen(knop) {
+    const medicijn = (document.getElementById('kl-medicijn') || {}).value || '';
+    const hoeveelheid = (document.getElementById('kl-hoeveelheid') || {}).value || '';
+    if (!medicijn) { kloon.fout = 'Kies eerst een medicijn'; toonKloon(); return; }
+    knop.disabled = true; knop.textContent = '…';
+    try {
+      const r = await (await fetch('/api/kloon-regel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ medicijn, hoeveelheid }) })).json();
+      if (r.fout) { kloon.fout = r.fout; toonKloon(); return; }
+      kloon.fout = ''; kloon.regels.push(r); toonKloon();
+    } catch (e) { kloon.fout = e.message; toonKloon(); }
+  }
+  async function kloonMaakAan() {
+    if (!kloon || kloon.bezig) return;
+    kloon.bezig = true; kloon.fout = ''; toonKloon();
+    const orderId = kloon.bronId;
+    try {
+      const resp = await fetch(`/api/order/${orderId}/kloon`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ line_items: kloon.regels.map(g => ({
+          product_id: g.product_id, variation_id: g.variation_id || 0, quantity: g.aantal,
+          total: g.korting ? g.total : undefined, subtotal: g.korting ? g.subtotal : undefined })) }) });
       const r = await resp.json();
       if (!resp.ok || r.fout || !r.order_id) {
-        knop.disabled = false; knop.textContent = 'Klonen';
-        toonMelding('fout', `✕ Klonen van #${orderId} mislukt: ${esc(r.fout || r.detail || resp.status)}`);
-        return;
+        kloon.bezig = false; kloon.fout = 'Aanmaken mislukt: ' + (r.fout || r.detail || resp.status); toonKloon(); return;
       }
+      kloon = null; toonKloon();
       // Herlaad de patiënt zodat de nieuwe order in de lijst staat; toon daarna de bestelmail-knop
       await laadPatient(huidigePatient.id, {
         type: 'ok',
         html: `✓ Order #${r.order_id} aangemaakt als kloon van #${orderId} (${esc(r.status || 'pending')}). ` +
               `<button class="btn" id="mailKnop" onclick="stuurBestelmail(${r.order_id}, this)">Bestelmail sturen</button>`
       });
-      // Markeer de nieuwe rij
       document.querySelectorAll('.orders-tabel tbody tr').forEach(tr => {
         if (tr.textContent.includes('#' + r.order_id)) tr.classList.add('nieuw');
       });
     } catch (e) {
-      knop.disabled = false; knop.textContent = 'Klonen';
-      toonMelding('fout', '✕ Klonen mislukt: ' + esc(e.message));
+      if (kloon) { kloon.bezig = false; kloon.fout = 'Aanmaken mislukt: ' + e.message; toonKloon(); }
     }
   }
 
@@ -383,32 +487,8 @@
     }
   }
 
-// ---- Zorgmail: badge + melding bij nieuw bericht (op elke pagina) ----
-(function () {
-  if (location.pathname.indexOf('/zorgmail') === 0) return;   // de Zorgmail-pagina doet dit zelf
-  var link = document.querySelector('a[href="/zorgmail"]');
-  if (!link) return;
-  var badge = document.createElement('span');
-  badge.style.cssText = 'display:none;background:#e74c3c;color:#fff;font-size:10px;font-weight:600;border-radius:9px;padding:1px 6px;margin-left:6px;';
-  link.appendChild(badge);
-  function sg(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
-  function ss(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} }
-  function controleer() {
-    fetch('/api/zorgmail/status').then(function (r) { return r.json(); }).then(function (s) {
-      badge.style.display = s.nieuw ? '' : 'none'; badge.textContent = s.nieuw || '';
-      var vorige = sg('zm_laatste_id');
-      if (vorige !== null && s.nieuwste_id > parseInt(vorige, 10)) {
-        var t = document.createElement('div');
-        t.style.cssText = 'position:fixed;right:18px;bottom:18px;background:#1d5c5c;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.25);font:13px sans-serif;cursor:pointer;z-index:9999;';
-        t.innerHTML = '<b>\uD83D\uDCE8 Nieuw Zorgmail-bericht</b><br>Klik om de inbox te openen';
-        t.onclick = function () { location.href = '/zorgmail'; };
-        document.body.appendChild(t); setTimeout(function () { t.remove(); }, 12000);
-      }
-      ss('zm_laatste_id', String(s.nieuwste_id || 0));
-    }).catch(function () {});
-  }
-  controleer(); setInterval(controleer, 20000);
-})();
+// Menu-bolletjes (Zorgmail, Orders, E-mails) en melding bij nieuw Zorgmail-bericht: zie gedeeld.js
+// (die staat hierboven al geladen; hij voegt deze zelf toe aan het menu).
 </script>
 </body>
 </html>
