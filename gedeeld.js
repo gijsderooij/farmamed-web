@@ -559,7 +559,11 @@
       return { ok: false, html: `<div class="melding melding-warn">⚠ ${p.fout}</div>` };
     }
 
-    const orders = p.orders || [];
+    // In de Orders-stroom is de order die nu wordt behandeld zelf ook al in het dossier opgeslagen:
+    // "laatste order" moet dan de VORIGE zijn. Zonder eerdere order: melding 'nieuwe order'.
+    // (window._huidigeOrderId wordt alleen door orders.html gezet; Balie/E-mail blijven ongewijzigd.)
+    const uitTeSluiten = window._huidigeOrderId ? String(window._huidigeOrderId) : '';
+    const orders = (p.orders || []).filter(o => !uitTeSluiten || String(o.wc_order_id) !== uitTeSluiten);
     const vers = window._zoekEmailAnalyse || {};
     const laatsteOrder = orders[0];
 
@@ -754,7 +758,10 @@
         <td class="verg-label">Laatste order</td><td></td>
         <td>#${laatsteOrder.wc_order_id} op ${laatsteOrder.wc_datum || '?'}</td><td></td>
         <td>${vers.recept_datum ? 'Receptdatum ' + vers.recept_datum : (laatsteOrder.recept_datum || '—')}</td>
-      </tr>` : ''}
+      </tr>` : (window._huidigeOrderId ? `<tr>
+        <td class="verg-label">Laatste order</td><td></td>
+        <td colspan="3" style="color:var(--warn);font-weight:500;">Betreft nieuwe order, geen eerdere bekend</td>
+      </tr>` : '')}
       ${bestellingRijen.map(bouwRadioRij).join('')}
       ${laatsteOrder ? `<tr>
         <td class="verg-label">Bedrag en Status</td><td></td>
@@ -1173,7 +1180,8 @@
   function ss(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} }
   function controleer() {
     fetch('/api/zorgmail/status').then(function (r) { return r.json(); }).then(function (s) {
-      badge.style.display = s.nieuw ? '' : 'none'; badge.textContent = s.nieuw || '';
+      var open = (s.open !== undefined) ? s.open : s.nieuw;   // nieuw + al geopend, nog niet verwerkt
+      badge.style.display = open ? '' : 'none'; badge.textContent = open || '';
       var vorige = sg('zm_laatste_id');
       if (vorige !== null && s.nieuwste_id > parseInt(vorige, 10)) {
         var t = document.createElement('div');

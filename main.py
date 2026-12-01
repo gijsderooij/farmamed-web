@@ -2218,8 +2218,91 @@ Richtlijnen:
         return JSONResponse(content={"antwoord": f"Er is een fout opgetreden: {str(e)}"})
 
 
+def _wc_prijs(wc_url: str, wc_key: str, wc_secret: str, product_id, variation_id=0) -> tuple:
+    """(naam, prijs per stuk) van een product of variatie, uit de actuele WooCommerce-catalogus."""
+    try:
+        pad = f"products/{product_id}/variations/{variation_id}" if variation_id else f"products/{product_id}"
+        r = http_requests.get(f"{wc_url}/wp-json/wc/v3/{pad}", headers=_wc_auth(wc_key, wc_secret), timeout=10)
+        if r.status_code == 200:
+            p = r.json()
+            return (p.get("name") or "", float(p.get("price") or 0))
+    except Exception:
+        pass
+    return ("", 0.0)
+
+
+@app.get("/api/order/{order_id}/kloon-bron")
+async def kloon_bron(order_id: int):
+    """De te klonen order in zijn geheel: alle line-items (medicijnen, WMG-tarief, coulance, ...) met
+    aantal en bedrag, zodat de gebruiker kan zien wat er gekloond wordt vóórdat er iets wordt aangemaakt."""
+    wc_url = os.getenv("WC_URL", ""); wc_key = os.getenv("WC_KEY", ""); wc_secret = os.getenv("WC_SECRET", "")
+    if not (wc_url and wc_key and wc_secret):
+        return JSONResponse(status_code=500, content={"fout": "WooCommerce niet geconfigureerd"})
+    try:
+        resp = http_requests.get(f"{wc_url}/wp-json/wc/v3/orders/{order_id}", headers=_wc_auth(wc_key, wc_secret), timeout=15)
+        resp.raise_for_status()
+        o = resp.json()
+        regels = []
+        for it in o.get("line_items", []):
+            qty = int(it.get("quantity", 1) or 1)
+            totaal = float(it.get("total") or 0)
+            korting = totaal < 0
+            if korting:
+                prijs, naam = 0.0, it.get("name", "")
+                bedrag = totaal
+            else:
+                n, prijs = _wc_prijs(wc_url, wc_key, wc_secret, it.get("product_id"), it.get("variation_id") or 0)
+                naam = it.get("name") or n
+                bedrag = round(prijs * qty, 2)
+            regels.append({
+                "product_id": it.get("product_id"), "variation_id": it.get("variation_id") or 0,
+                "naam": naam, "aantal": qty, "prijs": prijs, "bedrag": round(bedrag, 2),
+                "korting": korting,
+                "total": it.get("total") if korting else None, "subtotal": it.get("subtotal") if korting else None,
+                "dosering": _wc_variatie_waarde(it, "dosering"), "verpakking": _wc_variatie_waarde(it, "verpakking"),
+            })
+        b = o.get("billing", {})
+        return JSONResponse(content={
+            "order_id": o.get("id"), "status": o.get("status"), "datum": (o.get("date_created") or "")[:10],
+            "klant": f"{b.get('first_name', '')} {b.get('last_name', '')}".strip(),
+            "regels": regels, "totaal_bron": o.get("total"),
+        })
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"fout": str(e)})
+
+
+@app.post("/api/kloon-regel")
+async def kloon_regel(request: Request):
+    """Zoekt het product bij een medicijn + hoeveelheid (zelfde logica als 'order aanmaken'), zodat een
+    medicijn aan een te klonen order kan worden toegevoegd. Maakt zelf niets aan."""
+    data = await request.json()
+    wc_url = os.getenv("WC_URL", ""); wc_key = os.getenv("WC_KEY", ""); wc_secret = os.getenv("WC_SECRET", "")
+    medicijn = (data.get("medicijn") or "").strip()
+    if not medicijn:
+        return JSONResponse(content={"fout": "Geen medicijn opgegeven"})
+    if not (wc_url and wc_key and wc_secret):
+        return JSONResponse(content={"fout": "WooCommerce niet geconfigureerd"})
+    try:
+        product_id = await _zoek_product_id(medicijn, wc_url, wc_key, wc_secret)
+        if not product_id:
+            return JSONResponse(content={"fout": f"Geen WooCommerce-product gevonden voor '{medicijn}'"})
+        import re as _re
+        m = _re.search(r"[\d.]+", str(data.get("hoeveelheid") or "30").replace(",", "."))
+        totaal = float(m.group(0)) if m else 30.0
+        grootte = _zoek_verpakkingsgrootte(medicijn) or 30.0
+        aantal = max(1, round(totaal / grootte))
+        naam, prijs = _wc_prijs(wc_url, wc_key, wc_secret, product_id, 0)
+        return JSONResponse(content={
+            "product_id": product_id, "variation_id": 0, "naam": naam or medicijn, "aantal": aantal,
+            "prijs": prijs, "bedrag": round(prijs * aantal, 2), "korting": False,
+            "verpakkingsgrootte": grootte,
+        })
+    except Exception as e:
+        return JSONResponse(content={"fout": str(e)})
+
+
 @app.post("/api/order/{order_id}/kloon")
-async def kloon_order_exact(order_id: int):
+async def kloon_order_exact(order_id: int, request: Request):
     """
     Kloont een bestaande WooCommerce-order 1-op-1: kopieert de EXACTE
     line_items (dus ook het exacte aantal tubes, rechtstreeks uit de
@@ -2242,11 +2325,30 @@ async def kloon_order_exact(order_id: int):
         resp.raise_for_status()
         bron_order = resp.json()
 
-        # Line items EXACT kopiëren — product_id + quantity, geen enkele herberekening
-        nieuwe_line_items = [
-            {"product_id": item["product_id"], "quantity": item["quantity"]}
-            for item in bron_order.get("line_items", [])
-        ]
+        # Eventueel door de gebruiker aangepaste regels (patiëntenpagina: regels weghalen/toevoegen).
+        # Zonder body: line items EXACT kopiëren — product_id (+ variatie) + quantity, geen herberekening.
+        try:
+            _body = await request.json()
+        except Exception:
+            _body = {}
+        aangepast = _body.get("line_items") if isinstance(_body, dict) else None
+        if aangepast:
+            nieuwe_line_items = []
+            for r in aangepast:
+                regel = {"product_id": int(r["product_id"]), "quantity": max(1, int(r.get("quantity", 1)))}
+                if r.get("variation_id"):
+                    regel["variation_id"] = int(r["variation_id"])
+                if r.get("total") not in (None, ""):          # korting (negatief bedrag) behouden
+                    regel["subtotal"] = str(r.get("subtotal") if r.get("subtotal") not in (None, "") else r["total"])
+                    regel["total"] = str(r["total"])
+                nieuwe_line_items.append(regel)
+        else:
+            nieuwe_line_items = []
+            for item in bron_order.get("line_items", []):
+                regel = {"product_id": item["product_id"], "quantity": item["quantity"]}
+                if item.get("variation_id"):
+                    regel["variation_id"] = item["variation_id"]
+                nieuwe_line_items.append(regel)
         if not nieuwe_line_items:
             return JSONResponse(status_code=400, content={"fout": "Bronorder heeft geen line_items om te klonen"})
 
