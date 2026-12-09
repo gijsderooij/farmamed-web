@@ -233,6 +233,11 @@
         <span id="inBehandelingMailStatus" style="font-size:11px;"></span>
       </div>
       <div style="width:0.5px;align-self:stretch;background:var(--border);"></div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        <button class="btn" onclick="vraagReceptMail()" id="btnVraagRecept" style="font-size:12px;padding:6px 14px;border:1px solid var(--warn);background:#fef3e2;color:var(--warn);" title="Mail de klant met het vriendelijke verzoek een recept toe te sturen">✉ Vraag om recept</button>
+        <span id="vraagReceptStatus" style="font-size:11px;"></span>
+      </div>
+      <div style="width:0.5px;align-self:stretch;background:var(--border);"></div>
       <div style="display:flex;align-items:center;gap:6px;margin-left:auto;">
         <button class="btn" onclick="naarExcel()" id="btnExcel" style="font-size:12px;padding:6px 12px;" title="Schrijf deze order naar een Excel-bestand">📊 Naar Excel</button>
         <button class="btn" onclick="downloadRecept()" style="font-size:12px;padding:6px 12px;">⬇ Recept opslaan</button>
@@ -475,6 +480,8 @@
     if (inBehandelingMailBtn) { inBehandelingMailBtn.disabled = false; inBehandelingMailBtn.textContent = '✉ Mail ‘In behandeling’ versturen'; inBehandelingMailBtn.style.background = 'var(--teal-lt)'; inBehandelingMailBtn.style.color = 'var(--teal-dk)'; }
     const inBehandelingMailStatus = document.getElementById('inBehandelingMailStatus');
     if (inBehandelingMailStatus) inBehandelingMailStatus.textContent = '';
+    const vraagReceptStatus = document.getElementById('vraagReceptStatus');
+    if (vraagReceptStatus) vraagReceptStatus.textContent = '';
 
     // Reset — leegmaken alle tabs voor nieuwe order
     document.getElementById('btnGoedkeuren').disabled = true;
@@ -1012,6 +1019,38 @@ Apotheek Farmamed`;
       btn.disabled = false;
       status.style.color = 'var(--danger)';
       status.textContent = e.message;
+    }
+  }
+
+  // --- ✉ Vraag om recept: vriendelijke mail naar de klant (via WooCommerce-klantnotitie) en
+  // automatisch een 🔔-opmerking "wacht op recept" zodat collega's zien dat het is uitgevraagd. ---
+  async function vraagReceptMail() {
+    if (!huidigeOrder) return;
+    const order = huidigeOrder;
+    if (!confirm(`Mail naar ${order.klant_naam || 'de klant'} sturen met het verzoek om een recept toe te sturen voor order #${order.id}?`)) return;
+    const btn = document.getElementById('btnVraagRecept');
+    const status = document.getElementById('vraagReceptStatus');
+    btn.disabled = true;
+    status.style.color = 'var(--muted)'; status.textContent = '⏳ Versturen…';
+    try {
+      const res = await fetch(`/api/order/${order.id}/vraag-recept-mail`, { method: 'POST' });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.fout || 'Onbekende fout');
+      status.style.color = 'var(--success)';
+      status.textContent = '✓ Verstuurd naar ' + data.email;
+      // Opmerking plaatsen (verzonden-datum erbij), zodat de rest weet dat we op het recept wachten
+      const datum = new Date().toLocaleDateString('nl-NL', { day: '2-digit', month: '2-digit' });
+      await fetch('/api/opmerking', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'order', id: String(order.id), categorie: 'Geen (herhaal)recept gevonden',
+                               tekst: `Mail verstuurd op ${datum}, wacht op recept`, door: opmGebruiker() }) });
+      await opmLaad('order');
+      toonLijst();
+      if (huidigeOrder && huidigeOrder.id === order.id) { _opmHuidig.formulier = false; opmRenderPaneel(); }
+    } catch (e) {
+      status.style.color = 'var(--danger)';
+      status.textContent = '✕ ' + e.message;
+    } finally {
+      btn.disabled = false;
     }
   }
 
