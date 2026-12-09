@@ -1196,6 +1196,130 @@
   controleer(); setInterval(controleer, 20000);
 })();
 
+// ---- Opmerkingen ("actie nodig") bij orders en e-mails: gedeeld door Orders en E-mails ----
+// Per order/e-mail kan één actieve opmerking staan (reden + toelichting). Die staat in de database,
+// dus ook andere gebruikers zien het 🔔 in de lijst; iedereen kan het weer weghalen.
+// Pagina's koppelen zich via window.opmGewijzigd = function (type, id) { ...lijst bijwerken... }.
+const OPM_REDENEN = {
+  order: ['Geen (herhaal)recept gevonden', 'Bestelling klopt niet met recept', 'Recept is/wordt door arts gestuurd', 'Anders'],
+  email: ['Geen (herhaal)recept toegevoegd of gevonden', 'Geen e-mail of telefoonnummer bekend', 'Garantiebestelling n.a.v. klacht', 'Betreft geen bestelling maar vraag', 'Anders']
+};
+const _opmData = { order: {}, email: {} };
+const _opmHuidig = { type: null, id: null, container: null, formulier: false };
+
+(function () {
+  const st = document.createElement('style');
+  st.textContent = `
+    .opm-badge { font-size:10px; font-weight:600; padding:2px 7px; border-radius:10px; background:#fdecea; color:#c0392b; }
+    .opm-box { margin:8px 10px 0; border:1px solid #e6b8b2; background:#fff7f6; border-radius:8px; padding:7px 10px; font-size:12px; flex-shrink:0; }
+    .opm-box.leeg { border:1px dashed var(--border, #dde8e8); background:white; }
+    .opm-kop { font-size:11px; font-weight:600; color:#c0392b; margin-bottom:3px; }
+    .opm-meta { font-size:10px; color:#7a9a9a; margin-top:2px; }
+    .opm-box select, .opm-box input { width:100%; padding:4px 6px; margin-top:4px; border:1px solid #dde8e8; border-radius:5px; font-family:inherit; font-size:12px; }
+    .opm-knoppen { display:flex; gap:6px; margin-top:6px; align-items:center; flex-wrap:wrap; }
+    .opm-knoppen button { font-family:inherit; font-size:11px; padding:4px 10px; border-radius:5px; cursor:pointer; border:1px solid #2a7f7f; background:white; color:#2a7f7f; }
+    .opm-knoppen button.hoofd { background:#2a7f7f; color:white; }
+    .opm-knoppen button.gevaar { border-color:#c0392b; color:#c0392b; }
+    .opm-fout { color:#c0392b; font-size:11px; }
+    .email-item.heeft-opm, .order-item.heeft-opm { box-shadow: inset 3px 0 0 #e74c3c; }
+  `;
+  document.head.appendChild(st);
+})();
+
+function _opmEsc(v) {
+  return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function opmGebruiker(nieuw) {
+  try {
+    if (nieuw !== undefined) localStorage.setItem('farmamed_gebruiker', nieuw);
+    return localStorage.getItem('farmamed_gebruiker') || '';
+  } catch (e) { return nieuw || ''; }
+}
+function opmGet(type, id) { return (_opmData[type] || {})[String(id)] || null; }
+
+// Haalt alle actieve opmerkingen van één soort op. Geeft true terug als er iets veranderd is t.o.v. de vorige keer.
+async function opmLaad(type) {
+  try {
+    const d = await (await fetch('/api/opmerkingen?type=' + encodeURIComponent(type))).json();
+    const nieuw = d.opmerkingen || {};
+    const veranderd = JSON.stringify(nieuw) !== JSON.stringify(_opmData[type]);
+    _opmData[type] = nieuw;
+    return veranderd;
+  } catch (e) { return false; }
+}
+function opmAantal(type) { return Object.keys(_opmData[type] || {}).length; }
+
+// Klein label voor in de lijst (leeg als er geen opmerking is)
+function opmBadgeHtml(type, id) {
+  const o = opmGet(type, id);
+  if (!o) return '';
+  const tip = [o.categorie, o.tekst].filter(Boolean).join(' — ') + (o.door ? ' (' + o.door + ')' : '');
+  return `<span class="opm-badge" title="${_opmEsc(tip)}">🔔 ${_opmEsc(o.categorie || o.tekst || 'Opmerking')}</span>`;
+}
+
+// Het paneel in het linkerdeel van het detailscherm
+function opmToonPaneel(type, id, containerId) {
+  _opmHuidig.type = type; _opmHuidig.id = String(id); _opmHuidig.container = containerId; _opmHuidig.formulier = false;
+  opmRenderPaneel();
+}
+function opmRenderPaneel(fout) {
+  const el = document.getElementById(_opmHuidig.container);
+  if (!el) return;
+  const { type, id } = _opmHuidig;
+  const o = opmGet(type, id);
+  const redenen = OPM_REDENEN[type] || ['Anders'];
+  if (o && !_opmHuidig.formulier) {
+    el.innerHTML = `<div class="opm-box"><div class="opm-kop">🔔 Actie nodig</div>
+      <div><b>${_opmEsc(o.categorie)}</b>${o.tekst ? ' — ' + _opmEsc(o.tekst) : ''}</div>
+      <div class="opm-meta">${o.door ? _opmEsc(o.door) + ' · ' : ''}${_opmEsc(o.op)}</div>
+      <div class="opm-knoppen"><button class="hoofd" onclick="opmOplos()">✓ Opgelost — weghalen</button>
+        <button onclick="opmFormulier(true)">✎ Wijzigen</button><span class="opm-fout">${_opmEsc(fout || '')}</span></div></div>`;
+  } else if (_opmHuidig.formulier || o) {
+    el.innerHTML = opmFormulierHtml(redenen, o, fout);
+  } else {
+    el.innerHTML = `<div class="opm-box leeg"><div class="opm-knoppen" style="margin-top:0"><button onclick="opmFormulier(true)">🔔 Opmerking plaatsen (actie nodig)</button></div></div>`;
+  }
+}
+function opmFormulierHtml(redenen, o, fout) {
+  const gekozen = o ? o.categorie : '';
+  return `<div class="opm-box"><div class="opm-kop">🔔 Wat moet er nog gebeuren?</div>
+    <select id="opmReden"><option value="">— Kies reden —</option>${redenen.map(r => `<option value="${_opmEsc(r)}"${r === gekozen ? ' selected' : ''}>${_opmEsc(r)}</option>`).join('')}</select>
+    <input id="opmTekst" placeholder="Toelichting (verplicht bij 'Anders')" maxlength="500" value="${_opmEsc(o ? o.tekst : '')}">
+    <input id="opmDoor" placeholder="Jouw naam of initialen (optioneel)" maxlength="40" value="${_opmEsc(opmGebruiker())}">
+    <div class="opm-knoppen"><button class="hoofd" onclick="opmPlaats()">🔔 Plaatsen</button>
+      <button onclick="opmFormulier(false)">Annuleren</button><span class="opm-fout">${_opmEsc(fout || '')}</span></div></div>`;
+}
+function opmFormulier(aan) { _opmHuidig.formulier = !!aan; opmRenderPaneel(); }
+
+async function opmPlaats() {
+  const { type, id } = _opmHuidig;
+  const categorie = (document.getElementById('opmReden') || {}).value || '';
+  const tekst = ((document.getElementById('opmTekst') || {}).value || '').trim();
+  const door = ((document.getElementById('opmDoor') || {}).value || '').trim();
+  if (!categorie && !tekst) return opmRenderPaneel('Kies een reden of typ een opmerking');
+  if (categorie === 'Anders' && !tekst) return opmRenderPaneel("Vul bij 'Anders' een toelichting in");
+  opmGebruiker(door);
+  try {
+    const r = await (await fetch('/api/opmerking', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type, id, categorie, tekst, door }) })).json();
+    if (!r.ok) return opmRenderPaneel(r.fout || 'Opslaan mislukt');
+    await opmLaad(type);
+    _opmHuidig.formulier = false; opmRenderPaneel();
+    if (typeof window.opmGewijzigd === 'function') window.opmGewijzigd(type, id);
+  } catch (e) { opmRenderPaneel('Opslaan mislukt: ' + e.message); }
+}
+async function opmOplos() {
+  const { type, id } = _opmHuidig;
+  try {
+    const r = await (await fetch('/api/opmerking/oplossen', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type, id, door: opmGebruiker() }) })).json();
+    if (!r.ok) return opmRenderPaneel(r.fout || 'Weghalen mislukt');
+    await opmLaad(type);
+    _opmHuidig.formulier = false; opmRenderPaneel();
+    if (typeof window.opmGewijzigd === 'function') window.opmGewijzigd(type, id);
+  } catch (e) { opmRenderPaneel('Weghalen mislukt: ' + e.message); }
+}
+
 // ---- Rode bolletjes in het menu: Orders (nog geen verstrekking) en E-mails (nog in de inbox) ----
 (function () {
   var badges = {};

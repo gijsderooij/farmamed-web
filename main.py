@@ -8432,6 +8432,116 @@ async def order_naar_excel(request: Request):
                  headers={"Content-Disposition": f'attachment; filename="{bestandsnaam}"'})
 
 
+# ---------------------------------------------------------------------
+# WERK-OPMERKINGEN — "actie nodig"-markering op een order of e-mail
+# ---------------------------------------------------------------------
+# Eén actieve opmerking per order/e-mail (tabel werk_opmerkingen). Verwijderen ('opgelost') verplaatst
+# de opmerking naar werk_opmerkingen_log, zodat achteraf te zien blijft wat er speelde en wie het oploste.
+_OPM_KLAAR = False
+
+
+def _opm_init():
+    global _OPM_KLAAR
+    if _OPM_KLAAR or not _DATABASE_URL:
+        return
+    conn = _pg_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""CREATE TABLE IF NOT EXISTS werk_opmerkingen (
+            item_type TEXT NOT NULL, item_id TEXT NOT NULL,
+            categorie TEXT, tekst TEXT, door TEXT,
+            geplaatst_op TIMESTAMPTZ DEFAULT NOW(),
+            PRIMARY KEY (item_type, item_id))""")
+        cur.execute("""CREATE TABLE IF NOT EXISTS werk_opmerkingen_log (
+            id SERIAL PRIMARY KEY, item_type TEXT, item_id TEXT, categorie TEXT, tekst TEXT, door TEXT,
+            geplaatst_op TIMESTAMPTZ, opgelost_door TEXT, opgelost_op TIMESTAMPTZ DEFAULT NOW())""")
+        conn.commit()
+        _OPM_KLAAR = True
+    finally:
+        cur.close(); conn.close()
+
+
+def _opm_oplossen(item_type: str, item_id: str, door: str = "") -> bool:
+    """Haalt de actieve opmerking weg (en bewaart hem in het logboek)."""
+    if not _DATABASE_URL:
+        return False
+    try:
+        _opm_init()
+        conn = _pg_conn(); cur = conn.cursor()
+        try:
+            cur.execute("""INSERT INTO werk_opmerkingen_log (item_type, item_id, categorie, tekst, door, geplaatst_op, opgelost_door)
+                           SELECT item_type, item_id, categorie, tekst, door, geplaatst_op, %s
+                           FROM werk_opmerkingen WHERE item_type=%s AND item_id=%s""", (door, item_type, item_id))
+            cur.execute("DELETE FROM werk_opmerkingen WHERE item_type=%s AND item_id=%s", (item_type, item_id))
+            conn.commit()
+            return True
+        finally:
+            cur.close(); conn.close()
+    except Exception as e:
+        print(f"[opmerking] oplossen mislukt: {e}")
+        return False
+
+
+@app.get("/api/opmerkingen")
+async def api_opmerkingen(type: str = "order"):
+    """Alle actieve opmerkingen van één soort ('order' of 'email'): {id: {categorie, tekst, door, op}}."""
+    uit = {}
+    if _DATABASE_URL:
+        try:
+            _opm_init()
+            conn = _pg_conn(); cur = conn.cursor()
+            try:
+                cur.execute("SELECT item_id, categorie, tekst, door, geplaatst_op FROM werk_opmerkingen WHERE item_type=%s", (type,))
+                for iid, cat, tekst, door, op in cur.fetchall():
+                    uit[str(iid)] = {"categorie": cat or "", "tekst": tekst or "", "door": door or "",
+                                     "op": op.astimezone().strftime("%d-%m %H:%M") if op else ""}
+            finally:
+                cur.close(); conn.close()
+        except Exception as e:
+            print(f"[opmerking] lezen mislukt: {e}")
+            return JSONResponse(content={"opmerkingen": {}, "fout": str(e)})
+    return JSONResponse(content={"opmerkingen": uit})
+
+
+@app.post("/api/opmerking")
+async def api_opmerking_plaatsen(request: Request):
+    """Plaatst (of overschrijft) de opmerking bij een order/e-mail. Body: {type, id, categorie, tekst, door}."""
+    d = await request.json()
+    item_type = str(d.get("type") or "").strip()
+    item_id = str(d.get("id") or "").strip()
+    categorie = str(d.get("categorie") or "").strip()[:80]
+    tekst = str(d.get("tekst") or "").strip()[:500]
+    door = str(d.get("door") or "").strip()[:40]
+    if item_type not in ("order", "email") or not item_id:
+        return JSONResponse(content={"ok": False, "fout": "Onbekende order/e-mail"})
+    if not categorie and not tekst:
+        return JSONResponse(content={"ok": False, "fout": "Kies een reden of typ een opmerking"})
+    if not _DATABASE_URL:
+        return JSONResponse(content={"ok": False, "fout": "Geen database verbinding"})
+    try:
+        _opm_init()
+        conn = _pg_conn(); cur = conn.cursor()
+        try:
+            cur.execute("""INSERT INTO werk_opmerkingen (item_type, item_id, categorie, tekst, door) VALUES (%s,%s,%s,%s,%s)
+                           ON CONFLICT (item_type, item_id) DO UPDATE
+                           SET categorie=EXCLUDED.categorie, tekst=EXCLUDED.tekst, door=EXCLUDED.door, geplaatst_op=NOW()""",
+                        (item_type, item_id, categorie, tekst, door))
+            conn.commit()
+        finally:
+            cur.close(); conn.close()
+        return JSONResponse(content={"ok": True})
+    except Exception as e:
+        print(f"[opmerking] plaatsen mislukt: {e}")
+        return JSONResponse(content={"ok": False, "fout": str(e)})
+
+
+@app.post("/api/opmerking/oplossen")
+async def api_opmerking_oplossen(request: Request):
+    """Haalt de opmerking weg ('opgelost'). Body: {type, id, door}."""
+    d = await request.json()
+    ok = _opm_oplossen(str(d.get("type") or ""), str(d.get("id") or ""), str(d.get("door") or "")[:40])
+    return JSONResponse(content={"ok": ok, "fout": None if ok else "Verwijderen mislukt (zie log)"})
+
+
 @app.post("/api/email-verwerkt")
 async def markeer_email_verwerkt(request: Request):
     """Markeert een e-mail als verwerkt (order aangemaakt) in de database."""
@@ -8444,6 +8554,7 @@ async def markeer_email_verwerkt(request: Request):
         email["order_id"] = order_id
         _sla_email_op(email)
     verplaatst = _verplaats_email_imap(email_uid)
+    _opm_oplossen("email", str(email_uid), "afgehandeld")   # een afgehandelde e-mail heeft geen openstaande actie meer
     return JSONResponse(content={"ok": True, "verplaatst": verplaatst})
 
 
