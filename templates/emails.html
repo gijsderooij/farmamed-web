@@ -260,6 +260,9 @@
         <!-- Links: recept preview (boven) + e-mail inhoud (onder) -->
         <div class="detail-links">
 
+          <!-- Opmerking "actie nodig" (gedeeld.js: opmToonPaneel) -->
+          <div id="opmPaneel" style="flex-shrink:0;"></div>
+
           <!-- Recept preview bovenaan -->
           <div class="paneel-header" id="receptHeader" style="display:none">
             <span class="paneel-titel">📄 Recept</span>
@@ -368,6 +371,31 @@
     el.style.display = 'flex';
   }
 
+  // Opmerking geplaatst/weggehaald → alleen het 🔔-label in de lijst bijwerken (lijst niet opnieuw laden,
+  // anders raakt de geopende e-mail zijn selectie kwijt)
+  function _opmLijstBijwerken() {
+    document.querySelectorAll('#emailLijst .email-item').forEach(div => {
+      const uid = div.dataset.uid;
+      if (uid === undefined) return;
+      const badges = div.querySelector('.email-badges');
+      if (!badges) return;
+      const oud = badges.querySelector('.opm-badge');
+      if (oud) oud.remove();
+      const html = opmBadgeHtml('email', uid);
+      if (html) badges.insertAdjacentHTML('afterbegin', html);
+      div.classList.toggle('heeft-opm', !!html);
+    });
+  }
+  window.opmGewijzigd = _opmLijstBijwerken;
+  // Opmerkingen van andere gebruikers: elke 30 s stil verversen
+  setInterval(async () => {
+    if (document.hidden) return;
+    if (await opmLaad('email')) {
+      _opmLijstBijwerken();
+      if (huidigeEmail && !_opmHuidig.formulier) opmRenderPaneel();
+    }
+  }, 30000);
+
   // --- E-mails laden ---
   async function herladenInbox() {
     if (!confirm('Lokale e-mailcache wissen en de hele inbox opnieuw downloaden?\n\nDit kan even duren.')) return;
@@ -404,6 +432,7 @@
     try {
       const res = await fetch('/api/emails');
       const data = await res.json();
+      await opmLaad('email');
 
       if (data.fout) {
         lijst.innerHTML = `<div class="laden-tekst" style="color:var(--danger)">Fout: ${data.fout}</div>`;
@@ -418,7 +447,9 @@
       lijst.innerHTML = '';
       data.emails.forEach(email => {
         const div = document.createElement('div');
-        div.className = `email-item${email.ongelezen ? ' ongelezen' : ''}`;
+        div.className = `email-item${email.ongelezen ? ' ongelezen' : ''}${opmGet('email', email.uid) ? ' heeft-opm' : ''}`;
+        div.dataset.uid = email.uid;
+        if (huidigeEmail && String(huidigeEmail.uid) === String(email.uid)) div.classList.add('actief');
         div.onclick = () => selecteerEmail(email, div);
 
         const bijlageBadge = email.heeft_bijlage
@@ -434,7 +465,7 @@
           <div class="email-afzender">${email.afzender_naam || email.afzender}</div>
           <div class="email-onderwerp">${email.onderwerp}</div>
           <div class="email-datum">${email.datum}</div>
-          <div class="email-badges">${typeBadge}${bijlageBadge}</div>
+          <div class="email-badges">${opmBadgeHtml('email', email.uid)}${typeBadge}${bijlageBadge}</div>
         `;
         lijst.appendChild(div);
       });
@@ -455,6 +486,7 @@
 
     document.getElementById('detailLeeg').style.display = 'none';
     document.getElementById('detailInhoud').classList.add('zichtbaar');
+    opmToonPaneel('email', email.uid, 'opmPaneel');
     zetStap(1);
     window._emailOrderId = null;
     window._smarthubBericht = null;

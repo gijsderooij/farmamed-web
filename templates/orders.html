@@ -166,6 +166,7 @@
       <button class="vk-tab actief" id="vkTab-todo" onclick="zetVkFilter('todo')">Te doen</button>
       <button class="vk-tab" id="vkTab-klaar" onclick="zetVkFilter('klaar')">Aangemaakt</button>
       <button class="vk-tab" id="vkTab-alle" onclick="zetVkFilter('alle')">Alle</button>
+      <button class="vk-tab" id="vkTab-opm" onclick="zetVkFilter('opm')" title="Orders met een opmerking: er is nog een actie nodig">🔔 Actie</button>
     </div>
     <div class="order-lijst" id="orderLijst">
       <div class="laden-tekst"><span class="spinner-klein"></span>Orders laden…</div>
@@ -247,6 +248,7 @@
         <div class="paneel-header">
           <span class="paneel-titel">📄 Recept</span>
         </div>
+        <div id="opmPaneel"></div>
         <div class="recept-viewer" id="receptViewer">
           <div style="color:var(--muted);font-size:13px;padding:40px;text-align:center;">Recept laden…</div>
         </div>
@@ -325,9 +327,20 @@
   }
   function zetVkFilter(f) {
     vkFilter = f;
-    ['todo', 'klaar', 'alle'].forEach(x => document.getElementById('vkTab-' + x).classList.toggle('actief', x === f));
+    ['todo', 'klaar', 'alle', 'opm'].forEach(x => document.getElementById('vkTab-' + x).classList.toggle('actief', x === f));
     toonLijst();
   }
+
+  // Opmerking geplaatst/weggehaald → lijst opnieuw tekenen
+  window.opmGewijzigd = function () { toonLijst(); };
+  // Opmerkingen van andere gebruikers: elke 30 s stil verversen (alleen als er iets veranderd is)
+  setInterval(async () => {
+    if (document.hidden) return;
+    if (await opmLaad('order')) {
+      toonLijst();
+      if (huidigeOrder && !_opmHuidig.formulier) opmRenderPaneel();
+    }
+  }, 30000);
 
   // --- Orders laden ---
   async function laadOrders() {
@@ -341,6 +354,7 @@
         return;
       }
       alleOrders = data.orders || [];
+      await opmLaad('order');
       toonLijst();
     } catch(e) {
       lijst.innerHTML = '<div class="laden-tekst" style="color:var(--danger)">Verbindingsfout: ' + e.message + '</div>';
@@ -357,15 +371,17 @@
     const badgeNav = document.getElementById('badge-orders');
     if (badgeNav) badgeNav.textContent = todo.length;
 
-    const zichtbaar = vkFilter === 'todo' ? todo : vkFilter === 'klaar' ? klaar : alleOrders;
+    const metOpm = alleOrders.filter(o => opmGet('order', o.id));
+    document.getElementById('vkTab-opm').textContent = `🔔 Actie (${metOpm.length})`;
+    const zichtbaar = vkFilter === 'todo' ? todo : vkFilter === 'klaar' ? klaar : vkFilter === 'opm' ? metOpm : alleOrders;
     if (zichtbaar.length === 0) {
-      lijst.innerHTML = '<div class="laden-tekst">' + (vkFilter === 'todo' ? 'Niets meer te doen 🎉' : 'Geen orders') + '</div>';
+      lijst.innerHTML = '<div class="laden-tekst">' + (vkFilter === 'todo' ? 'Niets meer te doen 🎉' : vkFilter === 'opm' ? 'Geen openstaande acties' : 'Geen orders') + '</div>';
       return;
     }
     lijst.innerHTML = '';
     zichtbaar.forEach(order => {
       const div = document.createElement('div');
-      div.className = 'order-item' + (huidigeOrder && huidigeOrder.id === order.id ? ' actief' : '');
+      div.className = 'order-item' + (huidigeOrder && huidigeOrder.id === order.id ? ' actief' : '') + (opmGet('order', order.id) ? ' heeft-opm' : '');
       div.onclick = (ev) => selecteerOrder(order, ev);
 
       const receptBadge = order.heeft_recept
@@ -380,7 +396,7 @@
         <div class="order-nr">#${order.id} — ${order.datum}</div>
         <div class="order-naam">${order.klant_naam}</div>
         <div class="order-medicijn">${order.medicijn}</div>
-        <div class="order-badges">${vkBadge}${receptBadge}${statusBadge}</div>
+        <div class="order-badges">${opmBadgeHtml('order', order.id)}${vkBadge}${receptBadge}${statusBadge}</div>
       `;
       lijst.appendChild(div);
     });
@@ -439,6 +455,7 @@
     document.querySelectorAll('.order-item').forEach(i => i.classList.remove('actief'));
     if (ev && ev.currentTarget) ev.currentTarget.classList.add('actief');
     toonVerstrekkingStatus();
+    opmToonPaneel('order', order.id, 'opmPaneel');
 
     // Toon detail
     document.getElementById('detailLeeg').style.display = 'none';
