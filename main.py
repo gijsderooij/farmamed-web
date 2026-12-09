@@ -8437,6 +8437,55 @@ async def order_naar_excel(request: Request):
 # ---------------------------------------------------------------------
 # Eén actieve opmerking per order/e-mail (tabel werk_opmerkingen). Verwijderen ('opgelost') verplaatst
 # de opmerking naar werk_opmerkingen_log, zodat achteraf te zien blijft wat er speelde en wie het oploste.
+def _wc_rest_basis() -> str:
+    """Basis-URL van de WooCommerce REST API (v3), ongeacht hoe WC_URL is ingesteld."""
+    basis = os.getenv("WC_URL", "").rstrip("/")
+    if basis.endswith("/wc/v3"):
+        return basis
+    if basis.endswith("/wp-json"):
+        return basis + "/wc/v3"
+    return basis + "/wp-json/wc/v3"
+
+
+_VRAAG_RECEPT_TEKST = (
+    "Beste {naam},\n\n"
+    "Bedankt voor uw bestelling #{order_id} bij Farmamed. Voor deze bestelling hebben wij helaas nog geen "
+    "recept van u ontvangen. Zonder geldig recept kunnen wij uw medicijn niet verstrekken.\n\n"
+    "Wilt u ons het recept zo spoedig mogelijk toesturen? Dat kan door een duidelijke foto of scan te mailen "
+    "naar info@farmamed.nl, graag met uw ordernummer #{order_id} in het onderwerp.\n\n"
+    "Wij zetten uw bestelling in de wacht totdat wij het recept hebben ontvangen. Zodra het recept binnen is, "
+    "gaan wij direct verder met de verwerking van uw bestelling.\n\n"
+    "Heeft u vragen? Dan kunt u gewoon op deze mail reageren.\n\n"
+    "Met vriendelijke groet,\nFarmamed"
+)
+
+
+@app.post("/api/order/{order_id}/vraag-recept-mail")
+async def vraag_recept_mail(order_id: int):
+    """Stuurt de klant (via WooCommerce: 'notitie aan klant') een vriendelijke vraag om een recept.
+    WooCommerce verstuurt de mail zelf met de e-mailinstellingen/-sjabloon van de webshop; de notitie
+    blijft ook bij de order staan. De bestelstatus wordt hier bewust NIET gewijzigd."""
+    def _doe():
+        basis = _wc_rest_basis()
+        auth = (os.getenv("WC_KEY", ""), os.getenv("WC_SECRET", ""))
+        r = http_requests.get(f"{basis}/orders/{order_id}", auth=auth, timeout=30)
+        r.raise_for_status()
+        billing = (r.json().get("billing") or {})
+        email = (billing.get("email") or "").strip()
+        if not email:
+            return {"ok": False, "fout": "Geen e-mailadres bij deze order bekend"}
+        naam = (billing.get("first_name") or "").strip() or "klant"
+        tekst = _VRAAG_RECEPT_TEKST.format(naam=naam, order_id=order_id)
+        n = http_requests.post(f"{basis}/orders/{order_id}/notes", auth=auth,
+                               json={"note": tekst, "customer_note": True}, timeout=30)
+        n.raise_for_status()
+        return {"ok": True, "email": email}
+    try:
+        return await asyncio.to_thread(_doe)
+    except Exception as e:
+        return {"ok": False, "fout": f"Mail versturen mislukt: {e}"}
+
+
 _OPM_KLAAR = False
 
 
