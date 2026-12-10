@@ -452,9 +452,12 @@
         if (huidigeEmail && String(huidigeEmail.uid) === String(email.uid)) div.classList.add('actief');
         div.onclick = () => selecteerEmail(email, div);
 
-        const bijlageBadge = email.heeft_bijlage
+        const _overgeslagen = (email.overgeslagen_bijlagen || []);
+        const bijlageBadge = (email.heeft_bijlage
           ? '<span class="badge badge-info">📎 Bijlage</span>'
-          : '';
+          : '') + (_overgeslagen.length
+          ? `<span class="badge badge-warn" title="${_overgeslagen.map(b => (b.naam || '') + ' (' + (b.type || '?') + ')').join(', ').replace(/"/g, '&quot;')}">⚠ Bijlage niet herkend</span>`
+          : '');
         const typeBadge = email.type === 'herhaalrecept'
           ? '<span class="badge badge-warn">🔁 Herhaalrecept</span>'
           : email.type === 'nieuw_recept'
