@@ -759,6 +759,7 @@ async def _poll_eenmalig():
                     afz_naam, afz_email = "", afz_raw.strip()
                 body = ""
                 bijlagen = []
+                overgeslagen = []   # bijlagen die we niet konden herkennen (voor weergave/diagnose)
 
                 # Verzamel alle parts inclusief geneste doorgestuurde mails
                 queue = [msg]
@@ -785,14 +786,50 @@ async def _poll_eenmalig():
                                 body = tekst_deel.decode("utf-8", errors="replace")
                         except Exception:
                             pass
-                    elif (ct == "application/pdf" or \
-                          ct in ("image/jpeg", "image/png", "image/jpg", "image/gif")) and \
-                         ("attachment" in cd or ct == "application/pdf"):
-                        naam = part.get_filename() or f"bijlage_{len(bijlagen)+1}"
+                    elif ct.startswith("multipart/") or ct.startswith("text/"):
+                        continue
+                    else:
+                        # Bijlage-kandidaat. Het opgegeven type is onbetrouwbaar (veel mailprogramma's, scanners
+                        # en webmail sturen een PDF als application/octet-stream, application/x-pdf, binary/...),
+                        # dus kijken we naar de werkelijke inhoud (eerste bytes) en de bestandsextensie.
+                        naam = part.get_filename() or ""
+                        if naam:
+                            try:
+                                naam = "".join(
+                                    p_.decode(enc_ or "utf-8", errors="replace") if isinstance(p_, bytes) else str(p_)
+                                    for p_, enc_ in _decode_header(naam)
+                                )
+                            except Exception:
+                                pass
+                        if not (("attachment" in cd) or naam or ct == "application/pdf"):
+                            continue
                         inhoud = part.get_payload(decode=True) or b""
-                        if inhoud:
-                            bijlagen.append({"naam": naam, "type": ct, "data": _b64.b64encode(inhoud).decode()})
-                            print(f"[Poll] Bijlage gevonden: {naam} ({ct}, {len(inhoud)} bytes)")
+                        if not inhoud:
+                            continue
+                        echt = _detecteer_bestandstype(inhoud)
+                        if echt == "application/octet-stream" and inhoud[:4] == b"RIFF" and inhoud[8:12] == b"WEBP":
+                            echt = "image/webp"
+                        if echt == "application/octet-stream":
+                            # Niet herkenbaar aan de inhoud: val terug op extensie / opgegeven type
+                            ext = naam.lower().rsplit(".", 1)[-1] if "." in naam else ""
+                            if ext == "pdf" or ct in ("application/pdf", "application/x-pdf"):
+                                echt = "application/pdf"
+                        if echt == "application/octet-stream":
+                            overgeslagen.append({"naam": naam or "(zonder naam)", "type": ct, "grootte": len(inhoud)})
+                            print(f"[Poll] Bijlage NIET herkend: {naam!r} ({ct}, {len(inhoud)} bytes, begin={inhoud[:8]!r})")
+                            continue
+                        # Inline plaatjes met Content-ID zonder bestandsnaam (handtekening-logo's) negeren
+                        if echt.startswith("image/") and "attachment" not in cd and cid and not naam:
+                            continue
+                        b64_data = _b64.b64encode(inhoud).decode()
+                        if any(b["data"] == b64_data for b in bijlagen):
+                            continue  # dezelfde bijlage (bijv. door doorgestuurde mail) niet dubbel
+                        if not naam:
+                            naam = f"bijlage_{len(bijlagen)+1}" + {"application/pdf": ".pdf", "image/jpeg": ".jpg",
+                                                                  "image/png": ".png", "image/gif": ".gif",
+                                                                  "image/webp": ".webp"}.get(echt, "")
+                        bijlagen.append({"naam": naam, "type": echt, "data": b64_data})
+                        print(f"[Poll] Bijlage gevonden: {naam} (opgegeven {ct}, werkelijk {echt}, {len(inhoud)} bytes)")
                 tekst = (onderwerp + " " + body).lower()
                 if any(t in tekst for t in ["herhaalrecept", "herhaling", "iter"]):
                     email_type = "herhaalrecept"
@@ -805,6 +842,7 @@ async def _poll_eenmalig():
                     "afzender": afz_email, "afzender_naam": afz_naam,
                     "datum": msg.get("Date", "")[:25], "body": body[:2000],
                     "bijlagen": bijlagen, "heeft_bijlage": bool(bijlagen),
+                    "overgeslagen_bijlagen": overgeslagen,
                     "ongelezen": True, "type": email_type,
                 })
                 print(f"[Poll] OK: {onderwerp[:50]}")
