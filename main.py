@@ -3720,6 +3720,12 @@ Instructies:
         "gebruiksaanwijzing": meta.get("gebruiksaanwijzing", ""),
         "voorschrijver": meta.get("voorschrijver", ""),
         "agb_code": meta.get("agb_code", ""),
+        # Extra gegevens van de gevonden order, voor de vergelijkingstabel in de e-mailstroom
+        "aantal": int(items[0].get("quantity", 1)) if items else 1,
+        "datum": str(beste_order.get("date_created", ""))[:10],
+        "totaal": beste_order.get("total", ""),
+        "status": beste_order.get("status", ""),
+        "recept_datum": meta.get("recept_datum", ""),
     }
 
     return JSONResponse(content={

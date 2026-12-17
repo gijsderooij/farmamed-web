@@ -532,7 +532,10 @@
       </div>`;
   }
 
-  async function haalDossierHtml(patientId, kandidaat, medicijnHint, lijstFnNaam) {
+  // 'wcLaatsteOrder' (optioneel): een uit WooCommerce gevonden eerdere order, in dezelfde vorm als een
+  // dossier-order ({wc_order_id, wc_datum, medicijn, gebruiksaanwijzing, hoeveelheid, iter, ...}). Hiermee
+  // krijgt ook een patiënt zonder lokaal dossier de vergelijkingstabel mét de vorige order.
+  async function haalDossierHtml(patientId, kandidaat, medicijnHint, lijstFnNaam, wcLaatsteOrder) {
     lijstFnNaam = lijstFnNaam || 'toonKandidatenLijst';
     const vertrouwen = kandidaat?.match_score != null ? Math.round(kandidaat.match_score) : null;
 
@@ -541,8 +544,10 @@
       const versWc = window._zoekEmailAnalyse || {};
       window._huidigDossierNaam = `${kandidaat.voornaam || ''} ${kandidaat.achternaam || ''}`.trim();
       window._huidigDossierPatientId = null;
-      const html = bouwVergelijkingsTabel(kandidaat, { ...versWc, medicijn: medicijnHint || versWc.medicijn || '' }, null, null, lijstFnNaam, vertrouwen)
-        + `<div style="font-size:11px;margin-top:6px;color:var(--warn);">⚠ Gevonden via WooCommerce, nog geen lokaal patiëntdossier — geen orderhistorie beschikbaar.</div>`;
+      const html = bouwVergelijkingsTabel(kandidaat, { ...versWc, medicijn: medicijnHint || versWc.medicijn || '' }, wcLaatsteOrder || null, wcLaatsteOrder ? 1 : null, lijstFnNaam, vertrouwen)
+        + (wcLaatsteOrder
+          ? `<div style="font-size:11px;margin-top:6px;color:var(--warn);">⚠ Patiënt gevonden via een eerdere WooCommerce-order, nog geen lokaal patiëntdossier.</div>`
+          : `<div style="font-size:11px;margin-top:6px;color:var(--warn);">⚠ Gevonden via WooCommerce, nog geen lokaal patiëntdossier — geen orderhistorie beschikbaar.</div>`);
       const btnWc = document.getElementById('btnMaakOrder');
       if (btnWc) btnWc.disabled = false;
       return { ok: true, patient: kandidaat, orders: [], html };
