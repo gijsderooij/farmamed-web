@@ -1194,24 +1194,41 @@
     const data = await res.json();
 
     if (data.gevonden && data.kloon) {
+      // Patiënt herkend via een eerdere WooCommerce-order (nog geen lokaal dossier). Net als bij een
+      // herkende patiënt tonen we ALTIJD de vergelijkingstabel, met de vorige order links en het
+      // recept/de mail rechts, zodat medicijn en hoeveelheid aangepast kunnen worden.
+      const k = data.kloon;
+      const delen = (k.patient_naam || '').trim().split(/\s+/);
+      const pc = (k.postcode_plaats || '').match(/^(\d{4}\s?[A-Za-z]{2})\s*(.*)$/);
+      const kandidaat = {
+        id: null, voornaam: delen[0] || '', achternaam: delen.slice(1).join(' '),
+        geboortedatum: k.geboortedatum || '', bsn: k.bsn || '', telefoon: k.telefoon || '', email: k.email || '',
+        adres: k.straat || '', postcode: pc ? pc[1].replace(/\s+/g, '') : '', plaats: pc ? pc[2] : (k.postcode_plaats || ''),
+        voorschrijver_naam: k.voorschrijver || '', voorschrijver_agb_code: k.agb_code || '',
+        match_score: k.match_score,
+      };
+      // Hoeveelheid van de vorige order = aantal verpakkingen × verpakkingsgrootte van dat medicijn
+      // (zelfde notatie als de hoeveelheid-dropdown, bijv. "60 gram" of "365 tabletten").
+      // Het aantal herhalingen kennen we hier niet; die blijft leeg.
+      let vorigeHoeveelheid = '';
+      try {
+        const pm = _vindPermutaties(k.medicijn || '');
+        if (pm && pm.verpakkingsgrootte && k.aantal) {
+          vorigeHoeveelheid = `${+(k.aantal * pm.verpakkingsgrootte).toFixed(2)} ${_eenheidLabel(pm.eenheid_type)}`;
+        }
+      } catch (e) { /* geen permutatiedata: hoeveelheid blijft leeg */ }
+      const vorigeOrder = {
+        wc_order_id: k.order_id, wc_datum: k.datum || '', medicijn: k.medicijn || '',
+        gebruiksaanwijzing: k.gebruiksaanwijzing || '', hoeveelheid: vorigeHoeveelheid, iter: '',
+        recept_datum: k.recept_datum || '', wc_totaal: k.totaal || '', wc_status: k.status || '',
+      };
+      window._laatsteKandidaten = [kandidaat];
+      document.getElementById('uitgelezenInhoud').innerHTML = '<div class="laden-tekst"><span class="spinner-klein"></span>Dossier laden…</div>';
+      const res = await haalDossierHtml(null, kandidaat, window._zoekEmailAnalyse?.medicijn || '', 'toonKandidatenLijst', vorigeOrder);
       zetStap(3);
       const btn3 = document.getElementById('stapBtn3');
       if (btn3) btn3.style.display = 'inline-flex';
-      const k = data.kloon;
-      document.getElementById('uitgelezenInhoud').innerHTML = `
-        <div class="melding melding-ok">✓ ${data.bericht}</div>
-        <div style="margin-top:10px;font-size:12px;">
-          <div style="font-weight:600;color:var(--teal-dk);margin-bottom:6px;">Voorstel gebaseerd op eerdere order #${k.order_id}:</div>
-          <div><span style="color:var(--muted)">Patiënt:</span> ${k.patient_naam}</div>
-          <div><span style="color:var(--muted)">Medicijn:</span> ${k.medicijn}</div>
-          <div><span style="color:var(--muted)">Adres:</span> ${k.straat}, ${k.postcode_plaats}</div>
-          <div style="margin-top:10px;">
-            <button onclick="prefillKloon(${JSON.stringify(k).replace(/"/g, '&quot;')})"
-              style="padding:7px 14px;background:var(--teal);color:white;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-family:'DM Sans',sans-serif;">
-              ✓ Gebruik dit als basis voor nieuwe order
-            </button>
-          </div>
-        </div>`;
+      document.getElementById('uitgelezenInhoud').innerHTML = res.html;
     } else {
       // Nieuwe patiënt — geen bestaand dossier. Zelfde gedeelde functie als
       // de 'geen van deze'-link in de kandidatenlijst.
