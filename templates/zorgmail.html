@@ -150,6 +150,7 @@
   })();
   let huidig = null;          // volledig geopend bericht
   let receptIdx = 0, regelIdx = 0;
+  let alleModus = false;      // true = alle (aangevinkte) regels van het huidige recept in één order
   let tab = 'order';
   let laatsteIdBekend = null; // voor 'nieuw bericht'-melding
   let gemaakt = {};           // `${berichtId}:${recept}:${regel}` -> order_id
@@ -281,13 +282,15 @@
   async function openBericht(id) {
     const r = await fetch('/api/zorgmail/bericht/' + id);
     if (!r.ok) { let f = ''; try { f = (await r.json()).fout || ''; } catch (e) {} meld('fout', '✕ Bericht kon niet worden geladen' + (f ? ': ' + esc(f) : '')); return; }
-    huidig = await r.json(); receptIdx = 0; regelIdx = 0; tab = 'order';
+    huidig = await r.json(); receptIdx = 0; regelIdx = 0; alleModus = false; tab = 'order';
     renderDetail(); laadLijst(true); laadStatus();
   }
 
   function recept() { return huidig && huidig.parsed && huidig.parsed.recepten ? huidig.parsed.recepten[receptIdx] : null; }
   function regel() { const r = recept(); return r && r.regels ? r.regels[regelIdx] : null; }
   const sleutel = () => `${huidig.id}:${receptIdx}:${regelIdx}`;
+  // Sleutels van alle regels die in de huidige order komen (1 regel, of de aangevinkte regels bij "alle")
+  const sleutels = () => (alleModus ? meedoendeRegels() : [regelIdx]).map(i => `${huidig.id}:${receptIdx}:${i}`);
 
   function renderDetail() {
     const h = huidig, p = h.parsed;
@@ -320,6 +323,64 @@
     if (tab === 'order') { valideerVelden(); try { medicijnGewijzigd(); } catch (e) {} }
   }
 
+  // ---------- Medicijn herkennen voor één receptregel ----------
+  // Kandidaten in volgorde: medicijnnaam uit de regel, opmerkingen, gebruiksaanwijzing. Een proefpakket in de
+  // vrije tekst gaat voor op het (formele) voorgeschreven medicijn.
+  function medicijnVoorRegel(rg) {
+    const vt = rg.vrije_tekst || { emails: [], telefoons: [], delen: [] };
+    const delenOp = Object.fromEntries((vt.delen || []).map(d => [d.bron, d.rest || '']));
+    const kandidaten = [[rg.naam, 'medicijnregel'], [delenOp.opmerkingen, 'opmerkingen'], [delenOp.gebruiksaanwijzing, 'gebruiksaanwijzing']]
+      .filter(k => k[0] && k[0].trim());
+    let medMatch = '', medBron = '', proefHint = false;
+    const proefTekst = [delenOp.opmerkingen, delenOp.gebruiksaanwijzing, (vt.delen || []).map(d => d.tekst).join(' '), rg.naam].filter(Boolean).join(' ');
+    if (/proef\s*-?\s*(pakket|behandeling)/i.test(proefTekst) && typeof MEDICIJN_OPTIES !== 'undefined') {
+      const proef = MEDICIJN_OPTIES.filter(o => o[2] === 'Proefbehandeling');
+      const v02 = /v\s*-?\s*02/i.test(proefTekst);
+      const kies = proef.find(o => (v02 ? /V02/ : /Kopsky/).test(o[0])) || proef[0];
+      if (kies) { medMatch = kies[0]; medBron = 'proefpakket in de tekst'; proefHint = !/kopsky|v\s*-?\s*02/i.test(proefTekst); }
+    }
+    for (const [tekst, bron] of (medMatch ? [] : kandidaten)) {
+      const t = (typeof _matchMedicijnOptie === 'function') ? _matchMedicijnOptie(tekst) : '';
+      if (t) { medMatch = t; medBron = bron; break; }
+    }
+    const medVrij = medMatch ? '' : ((rg.naam || '') || (delenOp.opmerkingen || delenOp.gebruiksaanwijzing || ''));
+    const gebrTekst = (vt.delen || []).map(d => d.rest).filter(t => t && t !== rg.naam).join(' — ')
+      || [rg.gebruiksaanwijzing, rg.opmerkingen].filter(Boolean).join(' — ');
+    return { medMatch, medBron, proefHint, medVrij, gebrTekst };
+  }
+
+  // ---------- "Alle regels in één order": per receptregel een eigen medicijn/hoeveelheid ----------
+  function alleRegelsHtml(rc) {
+    const eerste = (rc.regels[0] || {}).voorschrijver || {};
+    const verschillend = rc.regels.some(g => ((g.voorschrijver || {}).agb || '') !== (eerste.agb || ''));
+    return `<div class="sectie"><h3>Medicijnen in deze order <span style="font-weight:400;text-transform:none;letter-spacing:0">${rc.regels.length} receptregels · vink uit wat er niet in hoort</span></h3>
+      ${verschillend ? '<div class="melding waarsch">⚠ De regels hebben verschillende voorschrijvers; bij de order wordt die van de eerste regel gebruikt.</div>' : ''}
+      <div class="grid"><div class="veld"><label>Receptdatum</label><input id="o-recept_datum" value="${esc((rc.regels[0] || {}).startdatum || (huidig.parsed && huidig.parsed.bericht_datum) || '')}"></div></div>
+      ${rc.regels.map((g, i) => {
+        const md = medicijnVoorRegel(g);
+        const eenh = g.eenheid ? ' ' + g.eenheid : '';
+        const sel = (typeof _bouwMedicijnSelectHtml === 'function')
+          ? _bouwMedicijnSelectHtml('m-sel-' + i, md.medMatch, '').replace('class="veld-input" style="width:100%;"', '')
+          : `<select id="m-sel-${i}"></select>`;
+        const k = `${huidig.id}:${receptIdx}:${i}`;
+        return `<div class="match" style="display:block;margin-top:8px">
+          <label style="font-weight:600"><input type="checkbox" id="m-aan-${i}" checked> Regel ${i + 1}: ${esc(g.naam || '(geen naam)')} ${gemaakt[k] ? '<span class="ok" style="color:var(--teal)">✓ al in order #' + gemaakt[k] + '</span>' : ''}</label>
+          <div class="grid" style="margin-top:6px">
+            <div class="veld vol"><label>Medicijn (kies uit de lijst)</label>${sel}</div>
+            <div class="veld vol"><label>…of ander medicijn (vrije tekst; heeft voorrang als ingevuld)</label><input id="m-vrij-${i}" value="${esc(md.medVrij)}"></div>
+            <div class="veld"><label>Hoeveelheid</label><input id="m-hv-${i}" value="${esc((g.hoeveelheid || '') + eenh)}"></div>
+            <div class="veld"><label>Herhalingen (iter)</label><input id="m-iter-${i}" value="${esc(g.herhalingen)}"></div>
+            <div class="veld vol"><label>Gebruiksaanwijzing</label><textarea id="m-gebr-${i}">${esc(md.gebrTekst)}</textarea></div>
+          </div></div>`;
+      }).join('')}</div>`;
+  }
+  // Welke regels doen mee in de huidige order? (indexen binnen het huidige recept)
+  function meedoendeRegels() {
+    const rc = recept();
+    if (!alleModus || !rc) return [regelIdx];
+    return rc.regels.map((_, i) => i).filter(i => (document.getElementById('m-aan-' + i) || {}).checked);
+  }
+
   // ---------- Tab: Order maken ----------
   function orderTabHtml() {
     const p = huidig.parsed, rc = recept(), rg = regel();
@@ -334,8 +395,12 @@
       keuze = '<div class="keuzes">';
       p.recepten.forEach((r, ri) => r.regels.forEach((g, gi) => {
         const k = `${huidig.id}:${ri}:${gi}`;
-        keuze += `<div class="chip ${ri === receptIdx && gi === regelIdx ? 'actief' : ''}" onclick="kiesRegel(${ri},${gi})">${aantalR > 1 ? esc((r.patient && r.patient.naam) || 'Recept ' + (ri + 1)) + ' · ' : ''}${esc(g.naam || 'Regel ' + (gi + 1))} ${gemaakt[k] ? '<span class="ok">✓ #' + gemaakt[k] + '</span>' : ''}</div>`;
+        keuze += `<div class="chip ${!alleModus && ri === receptIdx && gi === regelIdx ? 'actief' : ''}" onclick="kiesRegel(${ri},${gi})">${aantalR > 1 ? esc((r.patient && r.patient.naam) || 'Recept ' + (ri + 1)) + ' · ' : ''}${esc(g.naam || 'Regel ' + (gi + 1))} ${gemaakt[k] ? '<span class="ok">✓ #' + gemaakt[k] + '</span>' : ''}</div>`;
       }));
+      // Meerdere regels van dezelfde patiënt/recept: samen in één order
+      if (p.recepten[receptIdx].regels.length > 1) {
+        keuze += `<div class="chip ${alleModus ? 'actief' : ''}" onclick="kiesAlle()" title="Alle receptregels van deze patiënt in één bestelling">📦 Alle ${p.recepten[receptIdx].regels.length} regels in één order</div>`;
+      }
       keuze += '</div>';
     }
     const pt = rc.patient || {};
@@ -360,29 +425,11 @@
       (dossierMail && dossierMail.toLowerCase() !== vtMail ? ` — let op: dossier heeft ${esc(dossierMail)}` : '') : '';
     const telHint = vtTel ? `Uit vrije tekst` +
       (dossierTel && cijfers(dossierTel) !== vtTel ? ` — let op: dossier heeft ${esc(dossierTel)}` : '') : '';
-    // Medicijn: kandidaten in volgorde CLI-naam, opmerkingen, gebruiksaanwijzing
-    const delenOp = Object.fromEntries((vt.delen || []).map(d => [d.bron, d.rest || '']));
-    const kandidaten = [[rg.naam, 'medicijnregel'], [delenOp.opmerkingen, 'opmerkingen'], [delenOp.gebruiksaanwijzing, 'gebruiksaanwijzing']]
-      .filter(k => k[0] && k[0].trim());
-    let medMatch = '', medBron = '', proefHint = false;
-    // Een proefpakket/proefbehandeling in de vrije tekst gaat voor op het (formele) voorgeschreven medicijn
-    const proefTekst = [delenOp.opmerkingen, delenOp.gebruiksaanwijzing, (vt.delen || []).map(d => d.tekst).join(' '), rg.naam].filter(Boolean).join(' ');
-    if (/proef\s*-?\s*(pakket|behandeling)/i.test(proefTekst) && typeof MEDICIJN_OPTIES !== 'undefined') {
-      const proef = MEDICIJN_OPTIES.filter(o => o[2] === 'Proefbehandeling');
-      const v02 = /v\s*-?\s*02/i.test(proefTekst);
-      const kies = proef.find(o => (v02 ? /V02/ : /Kopsky/).test(o[0])) || proef[0];
-      if (kies) { medMatch = kies[0]; medBron = 'proefpakket in de tekst'; proefHint = !/kopsky|v\s*-?\s*02/i.test(proefTekst); }
-    }
-    for (const [tekst, bron] of (medMatch ? [] : kandidaten)) {
-      const t = (typeof _matchMedicijnOptie === 'function') ? _matchMedicijnOptie(tekst) : '';
-      if (t) { medMatch = t; medBron = bron; break; }
-    }
-    const medVrij = medMatch ? '' : ((rg.naam || '') || (delenOp.opmerkingen || delenOp.gebruiksaanwijzing || ''));
+    // Medicijn: kandidaten in volgorde CLI-naam, opmerkingen, gebruiksaanwijzing (zie medicijnVoorRegel)
+    const { medMatch, medBron, proefHint, medVrij, gebrTekst } = medicijnVoorRegel(rg);
     const medSelect = (typeof _bouwMedicijnSelectHtml === 'function')
       ? _bouwMedicijnSelectHtml('o-medicijn', medMatch, 'medicijnGewijzigd()').replace('class="veld-input" style="width:100%;"', '')
       : '<select id="o-medicijn"></select>';
-    const gebrTekst = (vt.delen || []).map(d => d.rest).filter(t => t && t !== rg.naam).join(' — ')
-      || [rg.gebruiksaanwijzing, rg.opmerkingen].filter(Boolean).join(' — ');
     const vtPaneel = (vt.delen || []).length ? `<div class="melding info" style="font-size:11px"><b>Vrije tekst in het bericht</b><br>` +
       vt.delen.map(d => `${esc(d.bron)}: “${esc(d.tekst)}”`).join('<br>') +
       (medMatch ? `<br>→ medicijn herkend in <b>${esc(medBron)}</b>${proefHint ? ' — Kopsky of V02 staat niet in de tekst: <b>controleer welke variant</b>' : ''}` : `<br>→ geen medicijn uit de lijst herkend: kies er een, of typ het medicijn in het vrije veld`) + `</div>` : '';
@@ -416,7 +463,7 @@
           <div class="veld breed"><label>Straat + huisnummer</label><input id="o-straat" value="${esc(pt.straat)}"></div>
           <div class="veld"><label>Postcode + plaats</label><input id="o-postcode_plaats" value="${esc(pcPlaats)}"></div>
         </div></div>
-      <div class="sectie"><h3>Medicijn <span style="font-weight:400;text-transform:none;letter-spacing:0">${esc(rg.codelijst ? rg.codelijst + ' ' + rg.code : '')}${rc.locatie ? ' · ' + esc(rc.locatie) : ''}</span></h3>
+      ${alleModus ? alleRegelsHtml(rc) : `<div class="sectie"><h3>Medicijn <span style="font-weight:400;text-transform:none;letter-spacing:0">${esc(rg.codelijst ? rg.codelijst + ' ' + rg.code : '')}${rc.locatie ? ' · ' + esc(rc.locatie) : ''}</span></h3>
         <div class="grid">
           ${vtPaneel ? `<div class="vol" style="grid-column:1/-1">${vtPaneel}</div>` : ''}
           <div class="veld vol"><label>Medicijn (kies uit de lijst)</label>${medSelect}</div>
@@ -425,7 +472,7 @@
           <div class="veld"><label>Herhalingen (iter)</label><input id="o-iter" value="${esc(rg.herhalingen)}"></div>
           <div class="veld"><label>Receptdatum</label><input id="o-recept_datum" value="${esc(rg.startdatum || (huidig.parsed && huidig.parsed.bericht_datum) || '')}"></div>
           <div class="veld vol"><label>Gebruiksaanwijzing</label><textarea id="o-gebruiksaanwijzing">${esc(gebrTekst)}</textarea></div>
-        </div></div>
+        </div></div>`}
       <div class="sectie"><h3>Voorschrijver</h3>
         <div class="grid">
           <div class="veld breed"><label>Naam</label><input id="o-voorschrijver" value="${esc(vs.naam)}"></div>
@@ -441,7 +488,8 @@
       ${huidig.status === 'verwerkt' || huidig.status === 'genegeerd' ? `<button class="btn grijs" onclick="zetStatus('gelezen')">Terug naar inbox</button>` : ''}
     </div>`;
   }
-  function kiesRegel(ri, gi) { receptIdx = ri; regelIdx = gi; renderTab(); }
+  function kiesRegel(ri, gi) { receptIdx = ri; regelIdx = gi; alleModus = false; renderTab(); }
+  function kiesAlle() { alleModus = true; regelIdx = 0; renderTab(); }
   // Gekozen medicijn: bruikbare hoeveelheden voorstellen (datalist), vrije tekst heeft voorrang
   function huidigMedicijn() {
     const vrij = ((document.getElementById('o-medicijn-vrij') || {}).value || '').trim();
@@ -491,38 +539,63 @@
       bron: 'zorgmail', zorgmail_id: huidig.id,
     };
   }
+  // "Alle regels in één order": medicijn/hoeveelheid/iter/gebruiksaanwijzing per aangevinkte regel
+  function payloadAlle() {
+    const v = id => (document.getElementById(id) || {}).value || '';
+    const rc = recept();
+    const pl = payload();
+    const regels = [];
+    meedoendeRegels().forEach(i => {
+      const med = v('m-vrij-' + i).trim() || v('m-sel-' + i);
+      if (!med) return;
+      regels.push({ medicijn: med, hoeveelheid: v('m-hv-' + i), iter: v('m-iter-' + i), gebruiksaanwijzing: v('m-gebr-' + i), regel_nr: i });
+    });
+    pl.regels = regels;
+    if (regels.length) { pl.medicijn = regels[0].medicijn; pl.hoeveelheid = regels[0].hoeveelheid; pl.iter = regels[0].iter; pl.gebruiksaanwijzing = regels[0].gebruiksaanwijzing; }
+    return pl;
+  }
   function orderMeld(type, html) {
     document.getElementById('orderMelding').innerHTML = `<div class="melding ${type}">${html}</div>`;
     document.getElementById('orderMelding').scrollIntoView({ block: 'nearest' });
   }
   async function samenvatten() {
     const b = document.getElementById('btnSamenvatten'); b.disabled = true; b.textContent = '⏳ Voorbeeld ophalen…';
-    const pl = payload(); window._pending = pl;
+    const pl = alleModus ? payloadAlle() : payload(); window._pending = pl;
     try {
+      if (alleModus && !(pl.regels || []).length) throw new Error('Kies minstens één regel met een medicijn');
       const r = await (await fetch('/api/preview-order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(pl) })).json();
       if (r.fout) throw new Error(r.fout);
       const regelsHtml = (r.regels || []).map(x => `<tr><td>${esc(x.naam)}</td><td>${x.aantal}×</td><td style="text-align:right">€${x.bedrag.toFixed(2)}</td></tr>`).join('');
-      const k = sleutel();
+      const keys = sleutels();
+      const meerdere = (r.medicijnen || []).length > 1;
+      const nietGevonden = (r.medicijnen || []).filter(m => !m.gevonden).map(m => m.medicijn);
       document.getElementById('orderMelding').innerHTML = `<div class="sectie" style="border-color:var(--teal)">
-        <h3>Samenvatting order</h3>
-        ${r.medicijn_gevonden ? '' : '<div class="melding waarsch">⚠ Medicijn niet gevonden in de webshop — er wordt alleen het WMG-tarief besteld. Pas de medicijnnaam aan of kies het product handmatig na aanmaken.</div>'}
-        <div style="margin-bottom:6px"><b>${esc(r.patient_naam)}</b> · ${esc(r.email)} · ${esc(r.medicijn)} (${r.aantal_tubes}× ${r.verpakkingsgrootte})</div>
+        <h3>Samenvatting order${meerdere ? ` (${r.medicijnen.length} medicijnen)` : ''}</h3>
+        ${r.medicijn_gevonden ? '' : meerdere
+          ? `<div class="melding waarsch">⚠ Niet gevonden in de webshop: <b>${nietGevonden.map(esc).join(', ')}</b> — dat medicijn komt niet in de order (alleen het WMG-tarief). Pas de naam aan of voeg het product handmatig toe na aanmaken.</div>`
+          : '<div class="melding waarsch">⚠ Medicijn niet gevonden in de webshop — er wordt alleen het WMG-tarief besteld. Pas de medicijnnaam aan of kies het product handmatig na aanmaken.</div>'}
+        <div style="margin-bottom:6px"><b>${esc(r.patient_naam)}</b> · ${esc(r.email)} · ${meerdere
+          ? r.medicijnen.map(m => `${esc(m.medicijn)} (${m.aantal_tubes}× ${m.verpakkingsgrootte})`).join(' + ')
+          : `${esc(r.medicijn)} (${r.aantal_tubes}× ${r.verpakkingsgrootte})`}</div>
         <table class="tabel"><tbody>${regelsHtml}<tr><td colspan="2"><b>Totaal</b></td><td style="text-align:right"><b>€${r.totaal.toFixed(2)}</b></td></tr></tbody></table>
         ${r.coulance_van_toepassing ? '<div style="font-size:11px;color:var(--muted);margin-top:4px">Coulanceregeling toegepast.</div>' : ''}
         <div style="margin-top:8px;display:flex;gap:8px"><button class="btn" id="btnBevestig" onclick="maakOrderAan()">✓ Bevestig en maak order aan</button>
         <button class="btn grijs" onclick="document.getElementById('orderMelding').innerHTML=''">Annuleren</button></div></div>`;
-      if (gemaakt[k]) orderMeld('waarsch', `⚠ Voor deze regel is al order #${gemaakt[k]} aangemaakt. Controleer of je er niet een dubbele van maakt.`);
+      const alGemaakt = [...new Set(keys.filter(k => gemaakt[k]).map(k => gemaakt[k]))];
+      if (alGemaakt.length) orderMeld('waarsch', `⚠ Voor ${keys.length > 1 ? 'een of meer van deze regels' : 'deze regel'} is al order #${alGemaakt.join(', #')} aangemaakt. Controleer of je er niet een dubbele van maakt.`);
     } catch (e) { orderMeld('fout', '✕ Kon geen voorbeeld ophalen: ' + esc(e.message)); }
     b.disabled = false; b.textContent = '📊 Order samenvatten';
   }
   async function maakOrderAan() {
-    const k = sleutel();
-    if (gemaakt[k] && !confirm(`Er is voor deze regel al order #${gemaakt[k]} aangemaakt. Toch nog een order aanmaken?`)) return;
+    // De regels van de samengevatte order vastleggen vóór er iets verandert (bij "alle": de aangevinkte regels)
+    const keys = sleutels();
+    const eerder = [...new Set(keys.filter(x => gemaakt[x]).map(x => gemaakt[x]))];
+    if (eerder.length && !confirm(`Er is voor ${keys.length > 1 ? 'een of meer van deze regels' : 'deze regel'} al order #${eerder.join(', #')} aangemaakt. Toch nog een order aanmaken?`)) return;
     const b = document.getElementById('btnBevestig'); b.disabled = true; b.textContent = '⏳ Aanmaken…';
     try {
-      const r = await (await fetch('/api/maak-order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(window._pending || payload()) })).json();
+      const r = await (await fetch('/api/maak-order', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(window._pending || (alleModus ? payloadAlle() : payload())) })).json();
       if (r.fout) throw new Error(r.fout);
-      gemaakt[k] = r.order_id;
+      keys.forEach(x => { gemaakt[x] = r.order_id; });
       (huidig.wc_order_ids = huidig.wc_order_ids || []).push(String(r.order_id));
       const p = huidig.parsed, totaal = p.recepten.reduce((n, x) => n + x.regels.length, 0);
       const klaar = p.recepten.every((rc, ri) => rc.regels.every((_, gi) => gemaakt[`${huidig.id}:${ri}:${gi}`]));
