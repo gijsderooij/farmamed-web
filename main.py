@@ -2463,7 +2463,12 @@ async def _bereken_order_details(data: dict, wc_url: str, wc_key: str, wc_secret
     een preview gegarandeerd exact dezelfde uitkomst laat zien als de
     daadwerkelijke aanmaak — geen los, mogelijk afwijkend rekenpad.
     """
-    medicijn = data.get("medicijn", "")
+    # Eén of meerdere receptregels in dezelfde order: data["regels"] = [{medicijn, hoeveelheid, ...}, ...].
+    # Zonder "regels" (balie, e-mail, oude aanroepen) geldt het oude gedrag met data["medicijn"]/["hoeveelheid"].
+    regels_in = [r for r in (data.get("regels") or []) if (r.get("medicijn") or "").strip()]
+    if not regels_in:
+        regels_in = [{"medicijn": data.get("medicijn", ""), "hoeveelheid": data.get("hoeveelheid")}]
+    medicijn = regels_in[0].get("medicijn", "")
     product_id = await _zoek_product_id(medicijn, wc_url, wc_key, wc_secret)
 
     voornaam, achternaam = _splits_voornaam_achternaam(data.get("patient_naam") or "")
@@ -2489,30 +2494,41 @@ async def _bereken_order_details(data: dict, wc_url: str, wc_key: str, wc_secret
         "phone": data.get("telefoon") or "",
     }
 
-    hoeveelheid_str = str(data.get("hoeveelheid") or "30")
-    getal_match = _re.search(r"[\d.]+", hoeveelheid_str.replace(",", "."))
-    totaal = float(getal_match.group(0)) if getal_match else 30.0
-    verpakkingsgrootte = _zoek_verpakkingsgrootte(medicijn) or 30.0
-    aantal_tubes = max(1, round(totaal / verpakkingsgrootte))
-
     line_items = []
-    if product_id:
-        line_items.append({"product_id": product_id, "quantity": aantal_tubes})
-    line_items.append({"product_id": 1139, "quantity": 1})  # WMG tarief
+    regel_details = []
+    totaal_tubes = 0
+    for idx, rg_in in enumerate(regels_in):
+        med = rg_in.get("medicijn", "")
+        pid = product_id if idx == 0 else await _zoek_product_id(med, wc_url, wc_key, wc_secret)
+        hoeveelheid_str = str(rg_in.get("hoeveelheid") or "30")
+        getal_match = _re.search(r"[\d.]+", hoeveelheid_str.replace(",", "."))
+        totaal = float(getal_match.group(0)) if getal_match else 30.0
+        verpak = _zoek_verpakkingsgrootte(med) or 30.0
+        tubes = max(1, round(totaal / verpak))
+        totaal_tubes += tubes
+        if pid:
+            line_items.append({"product_id": pid, "quantity": tubes})
+        regel_details.append({"medicijn": med, "product_id": pid, "aantal_tubes": tubes,
+                              "verpakkingsgrootte": verpak, "hoeveelheid": rg_in.get("hoeveelheid") or "",
+                              "iter": rg_in.get("iter") or "", "gebruiksaanwijzing": rg_in.get("gebruiksaanwijzing") or ""})
+    aantal_tubes = regel_details[0]["aantal_tubes"]
+    verpakkingsgrootte = regel_details[0]["verpakkingsgrootte"]
+    # WMG-tarief: altijd één keer per order, ook bij meerdere receptregels
+    line_items.append({"product_id": 1139, "quantity": 1})
 
     coulance_bedrag = _haal_coulance_korting(data.get("email") or "")
     korting_totaal = 0.0
     if coulance_bedrag > 0:
-        korting_totaal = round(coulance_bedrag * aantal_tubes, 2)
+        korting_totaal = round(coulance_bedrag * totaal_tubes, 2)
         line_items.append({
             "product_id": 1647,  # Coulanceregeling per tube
-            "quantity": aantal_tubes,
+            "quantity": totaal_tubes,
             "subtotal": f"-{korting_totaal}",
             "total": f"-{korting_totaal}",
         })
 
     return {
-        "medicijn": medicijn, "product_id": product_id,
+        "medicijn": medicijn, "product_id": product_id, "regel_details": regel_details,
         "aantal_tubes": aantal_tubes, "verpakkingsgrootte": verpakkingsgrootte,
         "billing": billing, "line_items": line_items, "oorsprong": oorsprong,
         "coulance_bedrag": coulance_bedrag, "coulance_totaal": korting_totaal,
@@ -2564,7 +2580,10 @@ async def preview_order(request: Request):
 
     return JSONResponse(content={
         "medicijn": berekening["medicijn"],
-        "medicijn_gevonden": berekening["product_id"] is not None,
+        "medicijn_gevonden": all(d["product_id"] is not None for d in berekening["regel_details"]),
+        "medicijnen": [{"medicijn": d["medicijn"], "gevonden": d["product_id"] is not None,
+                        "aantal_tubes": d["aantal_tubes"], "verpakkingsgrootte": d["verpakkingsgrootte"]}
+                       for d in berekening["regel_details"]],
         "aantal_tubes": berekening["aantal_tubes"],
         "verpakkingsgrootte": berekening["verpakkingsgrootte"],
         "patient_naam": f"{berekening['voornaam']} {berekening['achternaam']}".strip(),
@@ -2594,6 +2613,18 @@ async def maak_order(request: Request):
     billing = berekening["billing"]
     line_items = berekening["line_items"]
     oorsprong = berekening["oorsprong"]
+    # Bij meerdere receptregels in één order: per veld alle regels onder elkaar/achter elkaar zetten
+    _rd = berekening["regel_details"]
+    if len(_rd) > 1:
+        medicijn_tekst = " + ".join(d["medicijn"] for d in _rd)
+        hoeveelheid_tekst = " + ".join(str(d["hoeveelheid"]) for d in _rd)
+        iter_tekst = " + ".join(str(d["iter"]) for d in _rd)
+        gebruik_tekst = "\n".join(f"{d['medicijn']}: {d['gebruiksaanwijzing']}" for d in _rd)
+    else:
+        medicijn_tekst = data.get("medicijn") or ""
+        hoeveelheid_tekst = data.get("hoeveelheid") or ""
+        iter_tekst = data.get("iter") or ""
+        gebruik_tekst = data.get("gebruiksaanwijzing") or ""
 
     order_payload = {
         "status": "pending",
@@ -2610,15 +2641,15 @@ async def maak_order(request: Request):
             {"key": "agb_code",         "value": data.get("agb_code") or ""},
             {"key": "big_nummer",       "value": data.get("big_nummer") or ""},
             {"key": "recept_datum",     "value": data.get("recept_datum") or ""},
-            {"key": "medicijn_ocr",     "value": data.get("medicijn") or ""},
-            {"key": "hoeveelheid",      "value": data.get("hoeveelheid") or ""},
-            {"key": "gebruiksaanwijzing","value": data.get("gebruiksaanwijzing") or ""},
-            {"key": "iter",             "value": data.get("iter") or ""},
+            {"key": "medicijn_ocr",     "value": medicijn_tekst},
+            {"key": "hoeveelheid",      "value": hoeveelheid_tekst},
+            {"key": "gebruiksaanwijzing","value": gebruik_tekst},
+            {"key": "iter",             "value": iter_tekst},
             {"key": "oorsprong",        "value": oorsprong},
             {"key": "_created_via_farmamed", "value": "Farmamed_apotheek"},
             {"key": "Oorsprong bestelling", "value": oorsprong},
         ],
-        "customer_note": f"Recept ingediend via {oorsprong}. Medicijn: {medicijn}",
+        "customer_note": f"Recept ingediend via {oorsprong}. Medicijn: {medicijn_tekst or medicijn}",
     }
 
     try:
