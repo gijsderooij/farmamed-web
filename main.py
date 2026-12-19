@@ -815,12 +815,17 @@ async def _poll_eenmalig():
                             if ext == "pdf" or ct in ("application/pdf", "application/x-pdf"):
                                 echt = "application/pdf"
                         if echt == "application/octet-stream":
+                            if ct.startswith("audio/") or ct.startswith("video/"):
+                                continue  # voicemail-geluidsbestand e.d.: geen recept, geen waarschuwing nodig
                             overgeslagen.append({"naam": naam or "(zonder naam)", "type": ct, "grootte": len(inhoud)})
                             print(f"[Poll] Bijlage NIET herkend: {naam!r} ({ct}, {len(inhoud)} bytes, begin={inhoud[:8]!r})")
                             continue
-                        # Inline plaatjes met Content-ID zonder bestandsnaam (handtekening-logo's) negeren
-                        if echt.startswith("image/") and "attachment" not in cd and cid and not naam:
-                            continue
+                        # Afbeeldingen tellen alleen als echte bijlage (Content-Disposition: attachment), of als het
+                        # een flinke foto/scan is zonder Content-ID. Logo's in handtekeningen of mailtemplates
+                        # (bijv. Clearvox-voicemailmails) zijn inline/klein en met Content-ID ingesloten: negeren.
+                        if echt.startswith("image/") and "attachment" not in cd:
+                            if cid or len(inhoud) < 60000:
+                                continue
                         b64_data = _b64.b64encode(inhoud).decode()
                         if any(b["data"] == b64_data for b in bijlagen):
                             continue  # dezelfde bijlage (bijv. door doorgestuurde mail) niet dubbel
