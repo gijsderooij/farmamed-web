@@ -4792,7 +4792,7 @@ async def _zoek_patient_kandidaten(email="", naam="", telefoon="", bsn="", geboo
                 params = tuple(f"%{f}%" for f in fragmenten)
                 cur.execute(
                     f"SELECT {kolommen} FROM patienten WHERE LENGTH(COALESCE(achternaam,''))>=2 "
-                    f"AND ({voorwaarden}) ORDER BY achternaam, voornaam LIMIT 500",
+                    f"AND ({voorwaarden}) ORDER BY achternaam, voornaam LIMIT 3000",
                     params
                 )
                 cols = [d[0] for d in cur.description]
@@ -4828,6 +4828,15 @@ async def _zoek_patient_kandidaten(email="", naam="", telefoon="", bsn="", geboo
                         if zoek_ach not in vertrouwde_woorden:
                             s = max(0, s - 20)
                         score = max(score, s)
+                    # Voornaam als tiebreaker: bij veelvoorkomende achternamen (Jansen, De Vries) hebben
+                    # veel patiënten dezelfde achternaam-score; een passende voornaam zet de juiste bovenaan.
+                    _vn = _normaliseer_naam(rij.get("voornaam", "") or "")
+                    if _vn and len(_vn) >= 2 and score >= 60:
+                        for _w in overige_woorden:
+                            if _w and (_w == _vn or (len(_vn) >= 3 and (_w.startswith(_vn) or _vn.startswith(_w)))
+                                       or fuzz.ratio(_w, _vn) >= 80):
+                                score = min(99, score + 5)
+                                break
                     if geboortedatum_norm and _normaliseer_geboortedatum(rij.get("geboortedatum") or "") == geboortedatum_norm:
                         score = max(score, 93)
                     if woonplaats and (rij.get("plaats") or "").lower() == woonplaats.lower():
@@ -4930,7 +4939,7 @@ async def identificeer_patient_kandidaten_endpoint(request: Request):
         email=data.get("email", ""), naam=data.get("naam", ""),
         telefoon=data.get("telefoon", ""), bsn=data.get("bsn", ""),
         geboortedatum=data.get("geboortedatum", ""), woonplaats=data.get("woonplaats", ""),
-        medicijn=data.get("medicijn", ""), _debug=_debug,
+        medicijn=data.get("medicijn", ""), max_kandidaten=40, _debug=_debug,
     )
     _debug["aantal_kandidaten_totaal"] = len(kandidaten)
     return JSONResponse(content={"kandidaten": kandidaten, "_debug": _debug})
