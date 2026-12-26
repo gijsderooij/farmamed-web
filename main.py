@@ -3959,6 +3959,13 @@ async def haal_orders_op(toon_alle: bool = False):
             if created_via == "admin" and not toon_alle:
                 continue
 
+            # Orders die wij zelf via de applicatie hebben aangemaakt (Balie, E-mail, Zorgmail, klonen) horen
+            # niet in de Orders-stroom: daar hebben we de verstrekking al zelf geregeld. Alleen zolang ze nog
+            # niet betaald zijn (pending) tonen we ze op verzoek; zodra de klant betaalt (processing) blijven
+            # ze weg, anders duiken ze daarna verwarrend opnieuw in de lijst op.
+            if meta.get("_created_via_farmamed") and o.get("status") != "pending":
+                continue
+
             orders.append({
                 "id": o["id"],
                 "status": o.get("status", ""),
@@ -8400,8 +8407,9 @@ def _tel_orders_te_doen() -> int:
         n = 0
         for o in orders_raw:
             meta = {m["key"]: m["value"] for m in o.get("meta_data", [])}
-            if str(o["id"]) in vk or meta.get("_farmamed_verstrekking", "") == "1" or o.get("created_via") == "admin":
-                continue
+            if (str(o["id"]) in vk or meta.get("_farmamed_verstrekking", "") == "1" or o.get("created_via") == "admin"
+                    or meta.get("_created_via_farmamed")):
+                continue   # eigen (door de applicatie aangemaakte) orders tellen niet mee als 'te doen'
             n += 1
         _TELLERS_CACHE.update({"t": _t.time(), "orders": n})
     except Exception as e:
