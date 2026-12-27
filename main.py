@@ -2736,10 +2736,32 @@ async def maak_order(request: Request):
             except Exception as _e:
                 print(f"[maak-order] Verstrekking (zorgmail) vastleggen mislukt: {_e}")
 
+        # Factuurmail: WooCommerce's 'Bestelgegevens'-mail (klantfactuur, met betaallink) direct na het
+        # aanmaken, ongeacht of er al betaald is. De PDF-factuur wordt er door de WooCommerce-plug-in
+        # "PDF Invoices & Packing Slips" aan gehangen (instelling bij die plug-in: e-mail 'Klantfactuur /
+        # Bestelgegevens'). Staat standaard UIT: zet in Railway FACTUUR_MAIL_BIJ_ORDER=1 zodra de plug-in
+        # staat. Een mislukte mail breekt het aanmaken van de order nooit af.
+        factuur_mail = None
+        if os.getenv("FACTUUR_MAIL_BIJ_ORDER", "0").strip().lower() in ("1", "true", "ja", "aan"):
+            if (billing.get("email") or "").strip():
+                try:
+                    _fr = http_requests.post(
+                        f"{wc_url}/wp-json/wc/v3/orders/{order['id']}/actions/send_order_details",
+                        headers=_wc_auth(wc_key, wc_secret), timeout=20)
+                    factuur_mail = _fr.status_code in (200, 201)
+                    print(f"[maak-order] #{order['id']} factuurmail: HTTP {_fr.status_code} {_fr.text[:200]}")
+                except Exception as _e:
+                    factuur_mail = False
+                    print(f"[maak-order] #{order['id']} factuurmail mislukt: {_e}")
+            else:
+                factuur_mail = False
+                print(f"[maak-order] #{order['id']} geen e-mailadres, factuurmail overgeslagen")
+
         return JSONResponse(content={
             "order_id": order["id"],
             "status": order["status"],
             "db_fout": db_fout,
+            "factuur_mail": factuur_mail,
         })
     except Exception as e:
         return JSONResponse(content={"fout": str(e)})
