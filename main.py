@@ -3544,6 +3544,10 @@ Instructies:
         _anthropic_check(resp)
         tekst = _anthropic_tekst(resp).strip().replace("```json","").replace("```","").strip()
         email_data = json.loads(tekst)
+        if isinstance(email_data, list):   # model gaf een lijst i.p.v. één object
+            email_data = next((d for d in email_data if isinstance(d, dict)), None)
+        if not isinstance(email_data, dict):
+            raise ValueError("onverwacht antwoordformaat")
     except Exception as e:
         email_data = {"patient_naam": afzender_naam, "is_herhaalverzoek": True}
 
@@ -8900,6 +8904,19 @@ def _verwerk_recept_data(recept_data: dict) -> dict:
     spaties uit het e-mailadres verwijderen (OCR leest een e-mailadres soms
     met een spatie erin, bijv. rond de @ of een regelafbreking).
     """
+    # Soms antwoordt het model met een LIJST ([{...}, {...}]) i.p.v. één object, bijv. bij een PDF met
+    # meerdere recepten/pagina's of als het antwoord toch in blokhaken staat. Neem dan het eerste
+    # object met inhoud en bewaar de overige als 'extra_recepten', i.p.v. te crashen op .get().
+    if isinstance(recept_data, list):
+        objecten = [d for d in recept_data if isinstance(d, dict)]
+        if not objecten:
+            raise ValueError("onverwacht antwoordformaat van het model (lijst zonder recept)")
+        recept_data = objecten[0]
+        if len(objecten) > 1:
+            recept_data["extra_recepten"] = objecten[1:]
+            print(f"[OCR] Model gaf {len(objecten)} recepten terug in één antwoord; eerste gebruikt")
+    if not isinstance(recept_data, dict):
+        raise ValueError("onverwacht antwoordformaat van het model")
     recept_data = _check_proefpakket_override(recept_data)
     if recept_data.get("bsn"):
         import re as _re
