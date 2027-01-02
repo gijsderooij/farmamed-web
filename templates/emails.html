@@ -327,6 +327,7 @@
 
 
 <script src="/gedeeld.js"></script>
+<script>window._extraRegelsToegestaan = true;   // e-mailstroom: extra receptregels in één order toestaan</script>
 <script>
   // Gedeelde logica (kandidatenzoek, vergelijkingstabel, order-aanmaak,
   // medicijn-matching) staat in gedeeld.js — zie de kop van dat bestand.
@@ -493,6 +494,7 @@
     zetStap(1);
     window._emailOrderId = null;
     window._smarthubBericht = null;
+    window._extraRegels = [];   // extra receptregels horen bij de vorige e-mail
     // Order-afhankelijke knoppen in de actiebalk weer verbergen tot er
     // opnieuw een order is aangemaakt voor deze (nieuw geselecteerde) e-mail.
     ['scheidingNaOrder', 'btnReceptOpslaanMetOrder', 'btnMaakSmartHubJson', 'btnSmartHubVersturen', 'btnVerstuurKlant'].forEach(id => {
@@ -730,7 +732,7 @@
     ).join('');
 
     const waarschuwing = !preview.medicijn_gevonden
-      ? `<div class="melding melding-fout" style="margin-bottom:8px;">⚠ Medicijn "${preview.medicijn}" niet gevonden in WooCommerce — deze regel wordt NIET meegenomen in de order. Controleer de medicijnkeuze voordat je doorgaat.</div>`
+      ? `<div class="melding melding-fout" style="margin-bottom:8px;">⚠ Medicijn "${(preview.medicijnen && preview.medicijnen.length) ? preview.medicijnen.join(' + ') : preview.medicijn}" niet gevonden in WooCommerce — deze regel wordt NIET meegenomen in de order. Controleer de medicijnkeuze voordat je doorgaat.</div>`
       : '';
 
     document.getElementById('orderMelding').innerHTML = `
@@ -839,6 +841,32 @@
       aantal = Math.round(hoeveelheidNum / permutaties.verpakkingsgrootte) || 1;
     }
 
+    // Eén item per receptregel (eerste uit de tabel + extra regels met een medicijn)
+    const voorschrijfBlok = {
+      code: String(window._emailOrderId || ''),
+      date: new Date().toISOString().slice(0,19).replace('T',' '),
+      prescriber: {code: agb_code, name: voorschrijver_naam, system: "NL_AGB"}
+    };
+    const items = [{
+      article: {code: artikel.code || 'ONBEKEND', name: artikel.name || (medicijn || '').toUpperCase(), system: "CUSTOM.Article"},
+      quantity: {type: "Package", value: aantal},
+      prescription: voorschrijfBlok
+    }];
+    const onbekendeArtikelen = artikel.code === 'ONBEKEND' ? [medicijn] : [];
+    for (const rg of (window._extraRegels || []).filter(r => (r.medicijn || '').trim())) {
+      let a = { code: 'ONBEKEND', name: rg.medicijn.toUpperCase() };
+      try { a = await (await fetch('/api/zoek-artikel?naam=' + encodeURIComponent(rg.medicijn))).json(); } catch (e) {}
+      const pm = (typeof _vindPermutaties === 'function') ? _vindPermutaties(rg.medicijn) : null;
+      const hv = parseFloat(rg.hoeveelheid) || 0;
+      const n = (pm && pm.verpakkingsgrootte && hv > 0) ? (Math.round(hv / pm.verpakkingsgrootte) || 1) : 1;
+      if (!a.code || a.code === 'ONBEKEND') onbekendeArtikelen.push(rg.medicijn);
+      items.push({
+        article: {code: a.code || 'ONBEKEND', name: a.name || rg.medicijn.toUpperCase(), system: "CUSTOM.Article"},
+        quantity: {type: "Package", value: n},
+        prescription: voorschrijfBlok
+      });
+    }
+
     const json_preview = {
       organizationCode: "SMARTMED",
       code: String(window._emailOrderId || ''),
@@ -856,15 +884,7 @@
           ...(telefoon ? [{type: "Phone", value: telefoon}] : [])
         ] : []
       },
-      items: [{
-        article: {code: artikel.code || 'ONBEKEND', name: artikel.name || (medicijn || '').toUpperCase(), system: "CUSTOM.Article"},
-        quantity: {type: "Package", value: aantal},
-        prescription: {
-          code: String(window._emailOrderId || ''),
-          date: new Date().toISOString().slice(0,19).replace('T',' '),
-          prescriber: {code: agb_code, name: voorschrijver_naam, system: "NL_AGB"}
-        }
-      }],
+      items: items,
       delivery: {
         type: "Shipper", code: "SendCloud",
         address: { line: straat || "", postalCode: postalCode || "", city: stad || "" }
@@ -878,8 +898,8 @@
     const jsonTekst = JSON.stringify(json_preview, null, 2);
     let html = `<div style="border:1px solid var(--border);border-radius:10px;padding:14px;background:white;margin-bottom:12px;">`;
     html += `<div style="font-weight:600;font-size:13px;margin-bottom:8px;">Controleer dit verstrekkingsverzoek voordat je op 📡 SmartHUB versturen drukt:</div>`;
-    if (artikel.code === 'ONBEKEND') {
-      html += `<div class="melding melding-fout" style="margin-bottom:8px;">✕ Geen SmartHUB-artikel gevonden voor "${medicijn || '—'}" — SmartHUB wijst dit bericht gegarandeerd af ("Article NotFound") zolang de artikelcode "ONBEKEND" is. Versturen is daarom geblokkeerd; neem contact op (SmartHUB-beheer) om de juiste artikelcode voor dit medicijn toe te voegen aan de database, of kies een ander medicijn dat wél een bekende code heeft.</div>`;
+    if (onbekendeArtikelen.length) {
+      html += `<div class="melding melding-fout" style="margin-bottom:8px;">✕ Geen SmartHUB-artikel gevonden voor "${onbekendeArtikelen.map(m => m || '—').join('", "')}" — SmartHUB wijst dit bericht gegarandeerd af ("Article NotFound") zolang de artikelcode "ONBEKEND" is. Versturen is daarom geblokkeerd; neem contact op (SmartHUB-beheer) om de juiste artikelcode voor dit medicijn toe te voegen aan de database, of kies een ander medicijn dat wél een bekende code heeft.</div>`;
     }
     html += bouwVerstrekkingsverzoekPreview(json_preview);
     html += `<details style="margin-top:6px;">
@@ -906,8 +926,9 @@
     // blokkeren met een duidelijke uitleg. Gebruik het al opgebouwde bericht
     // (genereerSmartHubJsonEmail hierboven) zodat dit precies dezelfde
     // artikel-matching gebruikt die ook echt verstuurd zou worden.
-    const bestaandArtikel = window._smarthubBericht?.items?.[0]?.article;
-    if (!bestaandArtikel || bestaandArtikel.code === 'ONBEKEND' || !bestaandArtikel.code) {
+    const _shItems = window._smarthubBericht?.items || [];
+    const bestaandArtikel = _shItems.length && _shItems.every(it => it.article && it.article.code && it.article.code !== 'ONBEKEND') ? _shItems[0].article : null;
+    if (!bestaandArtikel) {
       setMelding('✕ Niet verstuurd: onbekend SmartHUB-artikel voor dit medicijn — zie de melding bij "SmartHUB JSON aanmaken".', 'fout');
       return;
     }

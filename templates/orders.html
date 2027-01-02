@@ -268,6 +268,8 @@
 
         <!-- Tab: Vergelijking -->
         <div class="tab-inhoud actief" id="tab-vergelijking">
+          <div id="orderSamenvatting" style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;margin-bottom:8px;padding:8px 10px;background:white;border:1px solid var(--border);border-radius:8px;font-size:12px;"></div>
+          <div id="orderRegels" style="margin-bottom:8px;"></div>
           <div id="orderReceptBanner"></div>
           <div id="uitgelezenInhoud">
             <div class="laden-tekst"><span class="spinner-klein"></span>Recept uitlezen…</div>
@@ -400,7 +402,7 @@
       div.innerHTML = `
         <div class="order-nr">#${order.id} — ${order.datum}</div>
         <div class="order-naam">${order.klant_naam}</div>
-        <div class="order-medicijn">${order.medicijn}</div>
+        <div class="order-medicijn" title="${bestelRegelTekst(order).replace(/"/g, '&quot;')}">${bestelRegelTekst(order)}</div>
         <div class="order-badges">${opmBadgeHtml('order', order.id)}${vkBadge}${receptBadge}${statusBadge}</div>
       `;
       lijst.appendChild(div);
@@ -447,8 +449,118 @@
   }
 
   // --- Order selecteren: dispatcht naar één van de vier paden ---
+  // Bedrag netjes in euro's (WooCommerce geeft het totaal als tekst, bijv. "87.50")
+  function bestelBedrag(order) {
+    const n = parseFloat(order.totaal);
+    if (isNaN(n)) return '';
+    return '€' + n.toLocaleString('nl-NL', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  // Eén regel die de grootte van de bestelling laat zien: aantal × medicijn (dosering, verpakking) · prijs
+  function bestelRegelTekst(order) {
+    const variant = [order.dosering, order.verpakking].filter(Boolean).join(', ');
+    const aantal = order.aantal > 1 ? `${order.aantal}× ` : '';
+    const prijs = bestelBedrag(order);
+    return `${aantal}${order.medicijn}${variant ? ' (' + variant + ')' : ''}${prijs ? ' · ' + prijs : ''}`;
+  }
+
+  // --- Bestelregels: alle regels van de WooCommerce-order tonen en aanpassen (aantal, weghalen, medicijn erbij) ---
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+  let orderRegels = null;   // { orderId, origineel: [...], regels: [...], bezig, fout, ok }
+  const _regEuro = n => '€' + (Number(n) || 0).toFixed(2).replace('.', ',');
+
+  function orderRegelsLaad(order) {
+    orderRegels = null; window._orderRegels = null;
+    const el = document.getElementById('orderRegels'); if (el) el.innerHTML = '';
+    const p = (async () => {
+      try {
+        const r = await (await fetch(`/api/order/${order.id}/kloon-bron`)).json();
+        if (r.fout || !r.regels) throw new Error(r.fout || 'geen regels');
+        if (!huidigeOrder || huidigeOrder.id !== order.id) return;   // intussen een andere order gekozen
+        orderRegels = { orderId: order.id, origineel: JSON.stringify(r.regels), regels: r.regels.map(g => ({ ...g })), bezig: false, fout: '', ok: '' };
+        window._orderRegels = orderRegels;
+        orderRegelsToon();
+      } catch (e) { /* regels zijn aanvullend; de rest van de flow werkt ook zonder */ }
+    })();
+    window._orderRegelsPromise = p;
+    return p;
+  }
+
+  function orderRegelsToon() {
+    const el = document.getElementById('orderRegels'); if (!el || !orderRegels) return;
+    const o = orderRegels, gewijzigd = JSON.stringify(o.regels) !== o.origineel;
+    const meerdere = o.regels.filter(g => !g.korting).length > 1;
+    const rij = (g, i) => `<tr>
+      <td>${esc(g.naam || ('Product #' + g.product_id))}${[g.dosering, g.verpakking].filter(Boolean).length ? `<div style="font-size:10px;color:var(--muted)">${[g.dosering, g.verpakking].filter(Boolean).map(esc).join(' · ')}</div>` : ''}${g.korting ? ' <span style="font-size:10px;color:var(--warn)">(korting/tarief)</span>' : ''}</td>
+      <td style="text-align:right">${g.korting ? g.aantal : `<input type="number" min="1" value="${g.aantal}" style="width:54px;" onchange="orderRegelAantal(${i}, this.value)">`}</td>
+      <td style="text-align:right;${g.bedrag < 0 ? 'color:var(--danger)' : ''}">${_regEuro(g.bedrag)}</td>
+      <td style="text-align:right"><button class="btn gevaar" style="padding:1px 7px" title="Regel weghalen" onclick="orderRegelVerwijder(${i})">✕</button></td></tr>`;
+    const som = o.regels.reduce((s, g) => s + (Number(g.bedrag) || 0), 0);
+    el.innerHTML = `<details ${meerdere || gewijzigd ? 'open' : ''} style="background:white;border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-size:12px;">
+      <summary style="cursor:pointer;font-weight:600;">Bestelregels (${o.regels.length})${meerdere ? ' — meerdere medicijnen' : ''}${gewijzigd ? ' · <span style="color:var(--warn)">niet opgeslagen</span>' : ''}</summary>
+      <table class="orders-tabel" style="width:100%;margin-top:6px;"><thead><tr><th>Medicijn / regel</th><th style="text-align:right">Aantal</th><th style="text-align:right">Bedrag</th><th></th></tr></thead>
+        <tbody>${o.regels.map(rij).join('')}
+        <tr><td style="font-weight:600">Totaal regels (indicatief)</td><td></td><td style="text-align:right;font-weight:600">${_regEuro(som)}</td><td></td></tr></tbody></table>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;">
+        <span style="font-size:11px;color:var(--muted)">Medicijn toevoegen:</span>
+        <select id="or-medicijn" style="min-width:220px;">${(typeof _bouwMedicijnSelectHtml === 'function') ? _bouwMedicijnSelectHtml('x', '', '').replace(/^<select[^>]*>/, '').replace(/<\/select>$/, '') : '<option value="">— Kies medicijn —</option>'}</select>
+        <input id="or-hoeveelheid" placeholder="hoeveelheid, bijv. 60 gram" style="width:160px;">
+        <button class="btn licht" onclick="orderRegelToevoegen(this)">+ Toevoegen</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+        <button class="btn" ${gewijzigd && !o.bezig ? '' : 'disabled'} onclick="orderRegelsOpslaan()">${o.bezig ? 'Opslaan…' : '💾 Wijzigingen opslaan in order'}</button>
+        ${gewijzigd ? '<button class="btn licht" onclick="orderRegelsHerstel()">Herstellen</button>' : ''}
+        <span style="font-size:11px;color:${o.fout ? 'var(--danger)' : 'var(--success)'}">${esc(o.fout || o.ok)}</span>
+      </div>
+      <div style="font-size:10px;color:var(--muted);margin-top:4px;">Korting-/tariefregels (zoals coulance) worden niet automatisch herberekend bij een ander aantal; pas ze zo nodig zelf aan.</div>
+    </details>`;
+  }
+  function orderRegelAantal(i, v) {
+    const g = orderRegels.regels[i], n = Math.max(1, parseInt(v, 10) || 1);
+    g.aantal = n; g.bedrag = Math.round((g.prijs || 0) * n * 100) / 100; orderRegels.fout = ''; orderRegels.ok = ''; orderRegelsToon();
+  }
+  function orderRegelVerwijder(i) { orderRegels.regels.splice(i, 1); orderRegels.fout = ''; orderRegels.ok = ''; orderRegelsToon(); }
+  function orderRegelsHerstel() { orderRegels.regels = JSON.parse(orderRegels.origineel); orderRegels.fout = ''; orderRegels.ok = ''; orderRegelsToon(); }
+  async function orderRegelToevoegen(knop) {
+    const medicijn = (document.getElementById('or-medicijn') || {}).value || '';
+    const hoeveelheid = (document.getElementById('or-hoeveelheid') || {}).value || '';
+    if (!medicijn) { orderRegels.fout = 'Kies eerst een medicijn'; orderRegelsToon(); return; }
+    knop.disabled = true; knop.textContent = '…';
+    try {
+      const r = await (await fetch('/api/kloon-regel', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ medicijn, hoeveelheid }) })).json();
+      if (r.fout) { orderRegels.fout = r.fout; orderRegelsToon(); return; }
+      orderRegels.fout = ''; orderRegels.ok = ''; orderRegels.regels.push({ ...r, id: null }); orderRegelsToon();
+    } catch (e) { orderRegels.fout = e.message; orderRegelsToon(); }
+  }
+  async function orderRegelsOpslaan() {
+    const o = orderRegels; if (!o || o.bezig) return;
+    if (!o.regels.some(g => !g.korting)) { o.fout = 'Een order moet minstens één medicijn houden'; orderRegelsToon(); return; }
+    o.bezig = true; o.fout = ''; o.ok = ''; orderRegelsToon();
+    try {
+      const resp = await fetch(`/api/order/${o.orderId}/pas-regels-aan`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ regels: o.regels.map(g => ({ id: g.id, product_id: g.product_id, variation_id: g.variation_id, aantal: g.aantal, korting: !!g.korting })) }) });
+      const r = await resp.json();
+      if (!resp.ok || r.fout) throw new Error(r.fout || resp.status);
+      // Opnieuw ophalen uit WooCommerce, zodat namen/prijzen/regel-ID's de echte stand tonen
+      const vers = await (await fetch(`/api/order/${o.orderId}/kloon-bron`)).json();
+      if (vers.regels) { o.regels = vers.regels.map(g => ({ ...g })); o.origineel = JSON.stringify(vers.regels); }
+      o.bezig = false;
+      o.ok = '✓ Opgeslagen in WooCommerce' + (r.totaal ? ` (totaal €${String(r.totaal).replace('.', ',')})` : '') + (r.waarschuwing ? ' — ⚠ ' + r.waarschuwing : '');
+      orderRegelsToon();
+      if (huidigeOrder && huidigeOrder.id === o.orderId) {
+        // Bestelsamenvatting en SmartHUB-bericht (alle regels) bijwerken
+        const meds = o.regels.filter(g => !g.korting);
+        document.getElementById('orderSamenvatting').innerHTML =
+          `<span><b>Bestelling #${o.orderId}</b> · ${meds.map(g => `${g.aantal > 1 ? g.aantal + '× ' : ''}${esc(g.naam)}`).join(' + ')}</span>` +
+          `<span style="font-weight:600;font-family:monospace;white-space:nowrap;">${_regEuro(o.regels.reduce((s, g) => s + (Number(g.bedrag) || 0), 0))}</span>`;
+        await genereerSmartHubJson(huidigeOrder, huidigeReceptData);
+      }
+    } catch (e) { o.bezig = false; o.fout = 'Opslaan mislukt: ' + e.message; orderRegelsToon(); }
+  }
+
   async function selecteerOrder(order, ev) {
     huidigeOrder = order;
+    orderRegelsLaad(order);
     window._huidigeOrderId = order.id;   // gedeeld.js: 'laatste order' = de vorige, niet deze
     huidigeReceptData = null;
     huidigeVergelijking = null;
@@ -488,6 +600,9 @@
     document.getElementById('btnAfwijzen').disabled = true;
     document.getElementById('statusTekst').textContent = '';
     document.getElementById('orderReceptBanner').innerHTML = '';
+    document.getElementById('orderSamenvatting').innerHTML =
+      `<span><b>Bestelling #${order.id}</b> · ${bestelRegelTekst(order).replace(/ · €[\d.,]+$/, '')}</span>` +
+      `<span style="font-weight:600;font-family:monospace;white-space:nowrap;">${bestelBedrag(order) || '—'}</span>`;
     document.getElementById('uitgelezenInhoud').innerHTML = '<div class="laden-tekst"><span class="spinner-klein"></span>Bezig…</div>';
     ['o-voornaam','o-achternaam','o-geboortedatum','o-bsn','o-email','o-telefoon','o-straat','o-postcode_plaats',
      'o-voorschrijver','o-agb_code','o-hoeveelheid','o-gebruiksaanwijzing','o-medicijn','o-iter']
@@ -536,14 +651,27 @@
       const postcode = pcMatch ? pcMatch[1] : '';
       const woonplaats = pcMatch ? pcMatch[2].trim() : (recept.postcode_plaats || '').trim();
 
+      // Wat de klant bij de bestelling zelf heeft ingevuld (adres, hoeveelheid, enz.) dient als terugval
+      // voor alles wat het recept niet (leesbaar) bevat — niet alleen naam/e-mail/telefoon.
+      const bestelHoeveelheid = (() => {
+        try {
+          const pm = _vindPermutaties(order.medicijn || '');
+          if (pm && pm.verpakkingsgrootte && order.aantal) {
+            return `${+(order.aantal * pm.verpakkingsgrootte).toFixed(2)} ${_eenheidLabel(pm.eenheid_type)}`;
+          }
+        } catch (e) { /* geen permutatiedata beschikbaar */ }
+        return '';
+      })();
       await _zoekKandidatenViaBijlage({
         naam: recept.patient_naam || order.klant_naam || '',
         geboortedatum: recept.geboortedatum || order.geboortedatum || '',
-        bsn: recept.bsn || '', email: recept.email || order.email || '',
+        bsn: recept.bsn || order.bsn || '', email: recept.email || order.email || '',
         telefoon: recept.telefoon || order.telefoon || '',
-        postcode, woonplaats, straat: recept.straat || '',
+        postcode: postcode || order.postcode || '',
+        woonplaats: woonplaats || order.plaats || '',
+        straat: recept.straat || order.adres || '',
         medicijn: recept.medicijn || order.medicijn || '',
-        hoeveelheid: recept.hoeveelheid || '', agb_code: recept.agb_code || '',
+        hoeveelheid: recept.hoeveelheid || bestelHoeveelheid, agb_code: recept.agb_code || '',
         voorschrijver: recept.voorschrijver || '',
         geldig: recept.geldig, big_nummer: recept.big_nummer || '',
       });
@@ -810,6 +938,36 @@ Apotheek Farmamed`;
       artikel = await artikelRes.json();
     } catch (e) { /* val terug op ONBEKEND hierboven — niet blokkerend */ }
 
+    // Meerdere medicijnregels in de order? Dan komt elke regel als eigen item in het bericht.
+    const voorschrijfBlok = {
+      code: String(order.id),
+      date: new Date().toISOString().slice(0,19).replace('T',' '),
+      prescriber: {code: agb_code, name: voorschrijver_naam, system: "NL_AGB"}
+    };
+    let items = [{
+      article: {code: artikel.code || 'ONBEKEND', name: artikel.name || (medicijn || '').toUpperCase(), system: "CUSTOM.Article"},
+      quantity: {type: "Package", value: order.aantal || 1},
+      prescription: voorschrijfBlok
+    }];
+    try {
+      if (window._orderRegelsPromise) await window._orderRegelsPromise;
+      const rg = (window._orderRegels && window._orderRegels.orderId === order.id)
+        ? window._orderRegels.regels.filter(g => !g.korting) : [];
+      if (rg.length === 1) {
+        items[0].quantity.value = rg[0].aantal || items[0].quantity.value;   // aantal na eventuele aanpassing
+      } else if (rg.length > 1) {
+        items = await Promise.all(rg.map(async g => {
+          let a = { code: 'ONBEKEND', name: (g.naam || '').toUpperCase() };
+          try { a = await (await fetch('/api/zoek-artikel?naam=' + encodeURIComponent(g.naam || ''))).json(); } catch (e) {}
+          return {
+            article: {code: a.code || 'ONBEKEND', name: a.name || (g.naam || '').toUpperCase(), system: "CUSTOM.Article"},
+            quantity: {type: "Package", value: g.aantal || 1},
+            prescription: voorschrijfBlok
+          };
+        }));
+      }
+    } catch (e) { /* terugval: één item uit de ruwe order, zoals voorheen */ }
+
     const json_preview = {
       organizationCode: "SMARTMED",
       code: String(order.id),
@@ -827,15 +985,7 @@ Apotheek Farmamed`;
           ...(telefoon ? [{type: "Phone", value: telefoon}] : [])
         ] : []
       },
-      items: [{
-        article: {code: artikel.code || 'ONBEKEND', name: artikel.name || (medicijn || '').toUpperCase(), system: "CUSTOM.Article"},
-        quantity: {type: "Package", value: order.aantal || 1},
-        prescription: {
-          code: String(order.id),
-          date: new Date().toISOString().slice(0,19).replace('T',' '),
-          prescriber: {code: agb_code, name: voorschrijver_naam, system: "NL_AGB"}
-        }
-      }],
+      items: items,
       delivery: {
         type: "Shipper", code: "SendCloud",
         address: { line: straat || "", postalCode: postalCode || "", city: stad || "" }
