@@ -2451,13 +2451,41 @@ async def kloon_order_exact(order_id: int, request: Request):
             except Exception as e:
                 print(f"[kloon-order] DB fout: {e}")
 
+        factuur_mail = _stuur_factuurmail(nieuwe_order["id"], billing.get("email"), wc_url, wc_key, wc_secret)
+
         return JSONResponse(content={
             "order_id": nieuwe_order["id"],
             "status": nieuwe_order["status"],
             "gekloond_van": order_id,
+            "factuur_mail": factuur_mail,
         })
     except Exception as e:
         return JSONResponse(status_code=500, content={"fout": str(e)})
+
+
+def _stuur_factuurmail(order_id, email, wc_url, wc_key, wc_secret):
+    """
+    Stuurt WooCommerce's mail 'Bestelgegevens' (klantfactuur, met betaallink) direct na het aanmaken
+    van een order, ongeacht of er al is betaald. De PDF-factuur wordt er door de plug-in 'PDF Invoices &
+    Packing Slips for WooCommerce' aan gehangen. Staat standaard UIT: zet in Railway
+    FACTUUR_MAIL_BIJ_ORDER=1. Geeft None (uit), True (verstuurd) of False (mislukt/overgeslagen) terug
+    en breekt het aanmaken van de order nooit af.
+    """
+    if os.getenv("FACTUUR_MAIL_BIJ_ORDER", "0").strip().lower() not in ("1", "true", "ja", "aan"):
+        return None
+    email = (email or "").strip().lower()
+    if not email or email == "onbekend@farmamed.nl":
+        print(f"[factuurmail] #{order_id} geen echt e-mailadres, overgeslagen")
+        return False
+    try:
+        r = http_requests.post(
+            f"{wc_url}/wp-json/wc/v3/orders/{order_id}/actions/send_order_details",
+            headers=_wc_auth(wc_key, wc_secret), timeout=20)
+        print(f"[factuurmail] #{order_id}: HTTP {r.status_code} {r.text[:200]}")
+        return r.status_code in (200, 201)
+    except Exception as e:
+        print(f"[factuurmail] #{order_id} mislukt: {e}")
+        return False
 
 
 async def _bereken_order_details(data: dict, wc_url: str, wc_key: str, wc_secret: str) -> dict:
@@ -2741,21 +2769,7 @@ async def maak_order(request: Request):
         # "PDF Invoices & Packing Slips" aan gehangen (instelling bij die plug-in: e-mail 'Klantfactuur /
         # Bestelgegevens'). Staat standaard UIT: zet in Railway FACTUUR_MAIL_BIJ_ORDER=1 zodra de plug-in
         # staat. Een mislukte mail breekt het aanmaken van de order nooit af.
-        factuur_mail = None
-        if os.getenv("FACTUUR_MAIL_BIJ_ORDER", "0").strip().lower() in ("1", "true", "ja", "aan"):
-            if (billing.get("email") or "").strip():
-                try:
-                    _fr = http_requests.post(
-                        f"{wc_url}/wp-json/wc/v3/orders/{order['id']}/actions/send_order_details",
-                        headers=_wc_auth(wc_key, wc_secret), timeout=20)
-                    factuur_mail = _fr.status_code in (200, 201)
-                    print(f"[maak-order] #{order['id']} factuurmail: HTTP {_fr.status_code} {_fr.text[:200]}")
-                except Exception as _e:
-                    factuur_mail = False
-                    print(f"[maak-order] #{order['id']} factuurmail mislukt: {_e}")
-            else:
-                factuur_mail = False
-                print(f"[maak-order] #{order['id']} geen e-mailadres, factuurmail overgeslagen")
+        factuur_mail = _stuur_factuurmail(order["id"], billing.get("email"), wc_url, wc_key, wc_secret)
 
         return JSONResponse(content={
             "order_id": order["id"],
