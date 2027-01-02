@@ -509,6 +509,7 @@
     const btnVK = document.getElementById('btnVerstuurKlant');
     if (btnVK) {
       btnVK.disabled = false;
+      delete btnVK.dataset.basis;
       btnVK.textContent = '✉ Stuur bestelgegevens naar klant';
       btnVK.style.color = '';
       btnVK.style.borderColor = '';
@@ -778,7 +779,7 @@
   // geladen wordt.
   async function verstuurNaarKlant(orderId) {
     const btn = document.getElementById('btnVerstuurKlant');
-    const basistekst = '✉ Stuur bestelgegevens naar klant';
+    const basistekst = (btn && btn.dataset.basis) || '✉ Stuur bestelgegevens naar klant';
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Bezig…'; }
     try {
       const resp = await fetch(`/api/order/${orderId}/verstuur-naar-klant`, { method: 'POST' });
@@ -986,13 +987,17 @@
         const btnVKNieuw = document.getElementById('btnVerstuurKlant');
         if (btnVKNieuw) {
           btnVKNieuw.disabled = false;
-          btnVKNieuw.textContent = '✉ Stuur bestelgegevens naar klant';
+          // Is de factuurmail al automatisch verstuurd, dan is deze knop alleen nog 'opnieuw sturen'.
+          btnVKNieuw.dataset.basis = data.factuur_mail === true ? '✉ Opnieuw sturen' : '✉ Stuur bestelgegevens naar klant';
+          btnVKNieuw.textContent = btnVKNieuw.dataset.basis;
           btnVKNieuw.style.color = '';
           btnVKNieuw.style.borderColor = '';
         }
 
         document.getElementById('orderMelding').innerHTML = '';
-        setMelding(`✓ Order #${data.order_id} aangemaakt`, 'ok');
+        setMelding(`✓ Order #${data.order_id} aangemaakt` +
+          (data.factuur_mail === true ? ' · ✓ factuurmail automatisch verstuurd' : '') , 'ok');
+        if (data.factuur_mail === false) setMelding('⚠ Factuurmail kon niet automatisch worden verstuurd (geen e-mailadres of fout): gebruik de knop "Stuur bestelgegevens naar klant".', 'fout');
         if (data.db_fout) setMelding(`⚠ Niet goed opgeslagen in de database (patiënt/voorschrijver): ${data.db_fout}`, 'fout');
         // Werklijst: markeer WC Order als gedaan
         if (huidigeEmail) slaWerklijstStatusOp('email_' + huidigeEmail.uid, 'order', true);

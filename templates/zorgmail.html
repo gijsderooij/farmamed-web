@@ -600,7 +600,8 @@
       const p = huidig.parsed, totaal = p.recepten.reduce((n, x) => n + x.regels.length, 0);
       const klaar = p.recepten.every((rc, ri) => rc.regels.every((_, gi) => gemaakt[`${huidig.id}:${ri}:${gi}`]));
       orderMeld('ok', `✓ Order <a href="https://farmamed.nl/wp-admin/post.php?post=${r.order_id}&action=edit" target="_blank">#${r.order_id}</a> aangemaakt (${esc(r.status)}).
-        <button class="btn klein" id="btnMail" onclick="stuurBestelmail(${r.order_id})">✉ Bestelmail sturen</button>
+        ${r.factuur_mail === true ? '✓ Factuurmail automatisch verstuurd naar de klant. ' : (r.factuur_mail === false ? '⚠ Factuurmail kon niet automatisch worden verstuurd. ' : '')}
+        <button class="btn klein ${r.factuur_mail === true ? 'licht' : ''}" id="btnMail" onclick="stuurBestelmail(${r.order_id})">${r.factuur_mail === true ? '✉ Opnieuw sturen' : '✉ Bestelmail sturen'}</button>
         ${klaar ? '<button class="btn klein licht" onclick="zetStatus(\'verwerkt\')">✓ Alle regels klaar — markeer bericht als verwerkt</button>' : ''}
         ${r.db_fout ? `<br><span style="color:var(--warn)">⚠ Opslaan in eigen database mislukte: ${esc(r.db_fout)}</span>` : ''}`);
       laadLijst(true);

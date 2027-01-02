@@ -376,7 +376,8 @@
       await laadPatient(huidigePatient.id, {
         type: 'ok',
         html: `✓ Order #${r.order_id} aangemaakt als kloon van #${orderId} (${esc(r.status || 'pending')}). ` +
-              `<button class="btn" id="mailKnop" onclick="stuurBestelmail(${r.order_id}, this)">Bestelmail sturen</button>`
+              (r.factuur_mail === true ? ' ✓ Factuurmail automatisch verstuurd. ' : (r.factuur_mail === false ? ' ⚠ Factuurmail kon niet automatisch worden verstuurd. ' : '')) +
+              `<button class="btn ${r.factuur_mail === true ? 'licht' : ''}" id="mailKnop" onclick="stuurBestelmail(${r.order_id}, this)">${r.factuur_mail === true ? 'Opnieuw sturen' : 'Bestelmail sturen'}</button>`
       });
       document.querySelectorAll('.orders-tabel tbody tr').forEach(tr => {
         if (tr.textContent.includes('#' + r.order_id)) tr.classList.add('nieuw');
