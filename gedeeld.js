@@ -389,6 +389,51 @@
     }
   }
 
+  // --- Extra receptregels: meerdere medicijnen in één order (e-mail- en Balie-stroom) ---
+  // De eerste regel blijft de vergelijkingstabel (o-medicijn, o-hoeveelheid, o-iter, o-gebruiksaanwijzing).
+  // Hier komen de EXTRA regels bij. Alleen zichtbaar als de pagina window._extraRegelsToegestaan = true zet.
+  window._extraRegels = window._extraRegels || [];
+  function _xrEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'); }
+  function extraRegelsInhoud() {
+    const regels = window._extraRegels;
+    const rijen = regels.map((r, i) => `
+      <div style="display:grid;grid-template-columns:1.6fr 1fr 0.7fr 1.6fr auto;gap:6px;align-items:center;margin-bottom:6px;">
+        ${_bouwMedicijnSelectHtml('xr-med-' + i, r.medicijn || '', `extraRegelZet(${i},'medicijn',this.value)`)}
+        <input class="veld-input" placeholder="hoeveelheid, bijv. 60 gram" value="${_xrEsc(r.hoeveelheid)}" onchange="extraRegelZet(${i},'hoeveelheid',this.value)">
+        <input class="veld-input" placeholder="iter" value="${_xrEsc(r.iter)}" onchange="extraRegelZet(${i},'iter',this.value)">
+        <input class="veld-input" placeholder="gebruiksaanwijzing" value="${_xrEsc(r.gebruiksaanwijzing)}" onchange="extraRegelZet(${i},'gebruiksaanwijzing',this.value)">
+        <button class="btn" style="padding:2px 8px;" title="Regel weghalen" onclick="extraRegelWeg(${i})">✕</button>
+      </div>`).join('');
+    return `<div style="border-top:1px solid var(--border);padding-top:8px;">
+      <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">${regels.length ? 'Extra receptregels in deze order (medicijn · hoeveelheid · iter · gebruiksaanwijzing):' : 'Staan er meer medicijnen op het recept? Voeg ze toe aan dezelfde order.'}</div>
+      ${rijen}
+      <button class="btn" style="font-size:12px;padding:4px 10px;" onclick="extraRegelToevoegen()">＋ Extra medicijn (receptregel)</button>
+    </div>`;
+  }
+  function extraRegelsPaneelHtml() {
+    if (!window._extraRegelsToegestaan) return '';
+    return `<div id="extraRegelsPaneel" style="margin-top:10px;">${extraRegelsInhoud()}</div>`;
+  }
+  function extraRegelsTeken() {
+    const el = document.getElementById('extraRegelsPaneel');
+    if (el) el.innerHTML = extraRegelsInhoud();
+  }
+  function extraRegelsReset() { window._extraRegels = []; extraRegelsTeken(); }
+  function extraRegelToevoegen() {
+    window._extraRegels.push({ medicijn: '', hoeveelheid: '', iter: (document.getElementById('o-iter')?.value || ''), gebruiksaanwijzing: '' });
+    extraRegelsTeken();
+  }
+  function extraRegelZet(i, veld, waarde) { if (window._extraRegels[i]) window._extraRegels[i][veld] = waarde; }
+  function extraRegelWeg(i) { window._extraRegels.splice(i, 1); extraRegelsTeken(); }
+  // Alle regels (eerste uit de tabel + extra's met een medicijn), in de vorm die /api/maak-order verwacht
+  function alleOrderRegels() {
+    const veld = id => document.getElementById(id)?.value || '';
+    const eerste = { medicijn: veld('o-medicijn'), hoeveelheid: veld('o-hoeveelheid'), iter: veld('o-iter'), gebruiksaanwijzing: veld('o-gebruiksaanwijzing') };
+    const extra = (window._extraRegels || []).filter(r => (r.medicijn || '').trim())
+      .map(r => ({ medicijn: r.medicijn, hoeveelheid: r.hoeveelheid, iter: r.iter, gebruiksaanwijzing: r.gebruiksaanwijzing }));
+    return [eerste, ...extra];
+  }
+
   // --- Order aanmaken ---
   // --- Bouwt de order-payload op uit de zichtbare velden — gedeeld door de
   // preview-stap en de daadwerkelijke aanmaak, zodat ze gegarandeerd exact
@@ -402,7 +447,9 @@
     const voornaam = veld('o-voornaam');
     const achternaam = veld('o-achternaam');
     const _actieveEmail = (typeof huidigeEmail !== 'undefined') ? huidigeEmail : null;
+    const _heeftExtra = (window._extraRegels || []).some(r => (r.medicijn || '').trim());
     return {
+      ...(_heeftExtra ? { regels: alleOrderRegels() } : {}),
       patient_naam: `${voornaam} ${achternaam}`.trim(),
       geboortedatum: veld('o-geboortedatum'),
       bsn: veld('o-bsn'),
@@ -794,9 +841,10 @@
           ${radioRijenHtml}
           ${bestellingHtml}
           ${vers.big_nummer ? `<tr><td class="verg-label">BIG-nummer</td><td></td><td></td><td></td><td>${vers.big_nummer}</td></tr>` : ''}
-          
+
         </tbody>
       </table>
+      ${extraRegelsPaneelHtml()}
       <div style="margin-top:10px;display:flex;gap:12px;align-items:center;">
         <a href="/patient#${p.id || ''}" target="_blank" style="font-size:11px;color:var(--teal);">Bekijk patiëntdossier ↗</a>
         <a href="#" onclick="${lijstFnNaam}(window._laatsteKandidaten||[]); return false;" style="font-size:11px;color:var(--teal);">← Andere patiënt kiezen</a>

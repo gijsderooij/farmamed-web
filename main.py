@@ -2298,6 +2298,7 @@ async def kloon_bron(order_id: int):
                 naam = it.get("name") or n
                 bedrag = round(prijs * qty, 2)
             regels.append({
+                "id": it.get("id"),
                 "product_id": it.get("product_id"), "variation_id": it.get("variation_id") or 0,
                 "naam": naam, "aantal": qty, "prijs": prijs, "bedrag": round(bedrag, 2),
                 "korting": korting,
@@ -2459,6 +2460,91 @@ async def kloon_order_exact(order_id: int, request: Request):
             "gekloond_van": order_id,
             "factuur_mail": factuur_mail,
         })
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"fout": str(e)})
+
+
+@app.post("/api/order/{order_id}/pas-regels-aan")
+async def pas_order_regels_aan(order_id: int, request: Request):
+    """
+    Past de orderregels (line_items) van een BESTAANDE WooCommerce-order aan: aantal wijzigen, regel
+    weghalen, medicijn toevoegen. Body: {"regels": [{"id": <WC-regel-id of leeg voor nieuw>, "product_id",
+    "variation_id", "aantal", "korting"}]} = de gewenste eindtoestand.
+
+    Een regel waarvan het aantal wijzigt wordt vervangen door een NIEUWE regel (oude weg + nieuwe erbij):
+    zo haalt WooCommerce prijs en belasting opnieuw uit het product, in plaats van alleen het aantal te
+    wijzigen met het oude bedrag. Onveranderde regels (ook korting-/tariefregels) blijven onaangeroerd.
+    Let op: korting-/WMG-regels worden NIET automatisch herberekend — die pas je zo nodig zelf aan.
+    Alleen orders met status pending / on-hold / processing kunnen worden aangepast.
+    """
+    wc_url = os.getenv("WC_URL", ""); wc_key = os.getenv("WC_KEY", ""); wc_secret = os.getenv("WC_SECRET", "")
+    if not (wc_url and wc_key and wc_secret):
+        return JSONResponse(status_code=500, content={"fout": "WooCommerce niet geconfigureerd"})
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content={"fout": "Ongeldige aanvraag"})
+    gewenst = data.get("regels") if isinstance(data, dict) else None
+    if not isinstance(gewenst, list) or not gewenst:
+        return JSONResponse(status_code=400, content={"fout": "Een order moet minstens één regel houden"})
+    if not any(not r.get("korting") for r in gewenst):
+        return JSONResponse(status_code=400, content={"fout": "Een order moet minstens één medicijn houden"})
+    try:
+        hdrs = _wc_auth(wc_key, wc_secret)
+        resp = http_requests.get(f"{wc_url}/wp-json/wc/v3/orders/{order_id}", headers=hdrs, timeout=15)
+        resp.raise_for_status()
+        order = resp.json()
+        if order.get("status") not in ("pending", "on-hold", "processing"):
+            return JSONResponse(status_code=400, content={"fout": f"Een order met status '{order.get('status')}' kan niet meer worden aangepast"})
+
+        huidig = {it["id"]: it for it in order.get("line_items", [])}
+        behouden_ids = set()
+        wijzigingen = []
+        for r in gewenst:
+            rid = r.get("id")
+            try:
+                aantal = max(1, int(r.get("aantal", 1)))
+            except (TypeError, ValueError):
+                aantal = 1
+            oud = huidig.get(rid) if rid else None
+            if oud is not None and (r.get("korting") or int(oud.get("quantity", 1) or 1) == aantal):
+                behouden_ids.add(rid)          # ongewijzigd: niet aanraken
+                continue
+            nieuw = {"product_id": int(r["product_id"]), "quantity": aantal}
+            if r.get("variation_id"):
+                nieuw["variation_id"] = int(r["variation_id"])
+            wijzigingen.append(nieuw)
+        for rid in huidig:
+            if rid not in behouden_ids:        # weggehaald of vervangen
+                wijzigingen.append({"id": rid, "product_id": None})
+
+        if not wijzigingen:
+            return JSONResponse(content={"ok": True, "gewijzigd": False, "totaal": order.get("total")})
+
+        put = http_requests.put(f"{wc_url}/wp-json/wc/v3/orders/{order_id}", headers=hdrs,
+                                json={"line_items": wijzigingen}, timeout=25)
+        if not put.ok:
+            try:
+                detail = put.json().get("message", put.text[:300])
+            except Exception:
+                detail = put.text[:300]
+            return JSONResponse(status_code=502, content={"fout": f"WooCommerce ({put.status_code}): {detail}"})
+        nieuwe = put.json()
+        regels = [{"id": it.get("id"), "product_id": it.get("product_id"), "variation_id": it.get("variation_id") or 0,
+                   "naam": it.get("name"), "aantal": it.get("quantity"), "bedrag": float(it.get("total") or 0),
+                   "korting": float(it.get("total") or 0) < 0} for it in nieuwe.get("line_items", [])]
+        som = round(sum(r["bedrag"] for r in regels), 2)
+        try:
+            totaal = float(nieuwe.get("total") or 0)
+        except Exception:
+            totaal = 0.0
+        waarschuwing = None
+        if abs(totaal - som) > 0.05 + float(nieuwe.get("shipping_total") or 0) + float(nieuwe.get("total_tax") or 0):
+            waarschuwing = (f"Het ordertotaal (€{totaal:.2f}) wijkt af van de som van de regels (€{som:.2f}); "
+                            "controleer het totaal in WooCommerce.")
+        print(f"[pas-regels-aan] #{order_id}: {len(wijzigingen)} wijziging(en), totaal {totaal}")
+        return JSONResponse(content={"ok": True, "gewijzigd": True, "regels": regels, "totaal": nieuwe.get("total"),
+                                     "waarschuwing": waarschuwing})
     except Exception as e:
         return JSONResponse(status_code=500, content={"fout": str(e)})
 
